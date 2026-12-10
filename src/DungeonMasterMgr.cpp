@@ -1289,20 +1289,8 @@ void DungeonMasterMgr::PopulateDungeon(Session* session, InstanceMap* map)
         c->SetLevel(targetLevel);
 
 
-        if (isBoss)
-        {
-            // The gold dragon frame comes from creature_template.rank, which the
-            // client caches per entry — it is not settable at runtime. The boss
-            // pool is already filtered to `rank IN (1,2)`, so every boss draws the
-            // elite frame on its own and nothing is needed here.
-            //
-            // The previous SetByteValue(UNIT_FIELD_BYTES_0, 2, 1) did not set rank:
-            // byte 2 of that field is gender (Unit.h; byte 0=race, 1=class,
-            // 2=gender, 3=power type — there is no classification byte). Its only
-            // effect was to render every boss as gender 1.
-            // Model size was fitted to the actual room before applying combat stats.
-        }
-
+        // Keep the source classification for the client frame. Generated statistics
+        // and the room fit are independent of whether the source is elite or a raid boss.
         uint8 unitClass = c->GetCreatureTemplate()->unit_class;
         const ClassLevelStatEntry* baseStats = GetBaseStatsForLevel(unitClass, targetLevel);
 
