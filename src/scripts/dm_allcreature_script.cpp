@@ -24,15 +24,14 @@
  * on the following tick is imperceptible in play.
  */
 
-#include "ScriptMgr.h"
 #include "Creature.h"
+#include "DMConfig.h"
 #include "DMExpeditionRuntime.h"
-#include "TemporarySummon.h"
+#include "DungeonMasterMgr.h"
 #include "Map.h"
 #include "Player.h"
+#include "ScriptMgr.h"
 #include "TemporarySummon.h"
-#include "DungeonMasterMgr.h"
-#include "DMConfig.h"
 
 using namespace DungeonMaster;
 

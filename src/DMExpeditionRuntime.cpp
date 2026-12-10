@@ -434,7 +434,17 @@ void DungeonMasterMgr::ReleaseExpeditionBinds(Session const& session)
                 else
                     player->SetDungeonDifficulty(Difficulty(data.OriginalDungeonDifficulty));
             }
-            if (group && group->GetDifficulty(raid) == Difficulty(session.NativeDifficulty))
+            bool restoreGroup = group && group->GetDifficulty(raid) == Difficulty(session.NativeDifficulty);
+            if (restoreGroup)
+                for (auto const& slot : group->GetMemberSlots())
+                {
+                    Player* member = ObjectAccessor::FindConnectedPlayer(slot.guid);
+                    if (!session.HasPlayer(slot.guid) || (member && member->GetMap()->Instanceable()
+                        && !Expedition::SameInstance(session.MapId, session.InstanceId,
+                            member->GetMapId(), member->GetInstanceId())))
+                        restoreGroup = false;
+                }
+            if (restoreGroup)
             {
                 if (raid)
                     group->SetRaidDifficulty(Difficulty(session.OriginalGroupDifficulty));

@@ -2963,8 +2963,12 @@ void DungeonMasterMgr::CleanupSession(Session& s)
                 if (Creature* creature = map->GetCreature(guid); creature && creature->IsAlive())
                 {
                     creature->AI()->Reset();
-                    creature->RemoveAllDynObjects();
-                    creature->DespawnOrUnsummon();
+                    creature = map->GetCreature(guid);
+                    if (creature)
+                    {
+                        creature->RemoveAllDynObjects();
+                        creature->DespawnOrUnsummon();
+                    }
                 }
         }
         _instanceCreatureGuids.erase(s.InstanceId);
