@@ -3,13 +3,18 @@
  * GM commands: .dm reload, .dm status, .dm list, .dm end, .dm clearcooldown
  */
 
-#include "ScriptMgr.h"
 #include "Chat.h"
 #include "ChatCommand.h"
-#include "Player.h"
-#include "Group.h"
-#include "DungeonMasterMgr.h"
+#include "Creature.h"
 #include "DMConfig.h"
+#include "DungeonMasterMgr.h"
+#include "Group.h"
+#include "Map.h"
+#include "MapMgr.h"
+#include "ObjectAccessor.h"
+#include "Player.h"
+#include "ScriptMgr.h"
+
 #include <cstdio>
 
 using namespace Acore::ChatCommands;
@@ -24,6 +29,12 @@ public:
     {
         static ChatCommandTable dmTable =
         {
+            { "start",         HandleStart,         SEC_ADMINISTRATOR,  Console::Yes },
+            { "travel",        HandleTravel,        SEC_ADMINISTRATOR,  Console::Yes },
+            { "inspect",       HandleInspect,       SEC_GAMEMASTER,     Console::Yes },
+            { "in",            HandleIn,            SEC_PLAYER,         Console::No  },
+            { "out",           HandleOut,           SEC_PLAYER,         Console::No  },
+            { "leave",         HandleLeave,         SEC_PLAYER,         Console::No  },
             { "reload",        HandleReload,        SEC_ADMINISTRATOR,  Console::Yes },
             { "status",        HandleStatus,        SEC_GAMEMASTER,     Console::Yes },
             { "list",          HandleList,           SEC_GAMEMASTER,     Console::Yes },
@@ -32,6 +43,86 @@ public:
         };
         static ChatCommandTable root = { { "dm", dmTable } };
         return root;
+    }
+
+    static bool HandleStart(ChatHandler* handler, std::string const& name, uint32 mode, uint32 tier)
+    {
+        if (mode > 2 || tier > 2)
+        {
+            handler->SendSysMessage("Usage: .dm start <player> <mode 0/1/2> <difficulty 0/1/2>");
+            return false;
+        }
+        Player* player = ObjectAccessor::FindPlayerByName(name);
+        std::string error;
+        Session* session = sDungeonMasterMgr->CreateExpedition(player, Expedition::Mode(mode),
+                                                               Expedition::Tier(tier), error);
+        if (!session)
+        {
+            handler->SendSysMessage(error);
+            return false;
+        }
+        handler->PSendSysMessage("Expedition {} started for {}.", session->SessionId, name);
+        return true;
+    }
+
+    static bool HandleTravel(ChatHandler* handler, std::string const& name, std::string const& direction)
+    {
+        if (direction != "in" && direction != "out")
+            return false;
+
+        std::string error;
+        bool result = sDungeonMasterMgr->TeleportExpeditionPlayer(ObjectAccessor::FindPlayerByName(name),
+                                                                  direction == "out", error);
+        if (!result)
+            handler->SendSysMessage(error);
+
+        return result;
+    }
+
+    static bool HandleInspect(ChatHandler* handler, uint32 id)
+    {
+        Session* session = sDungeonMasterMgr->GetSession(id);
+        if (!session)
+            return false;
+
+        handler->PSendSysMessage("Run {}: seed={} map={} instance={} mode={} tier={} "
+            "level={} ilvl={:.1f} mobs={} bosses={}",
+            id, session->Seed, session->MapId, session->InstanceId, uint32(session->RunProfile.RunMode),
+            uint32(session->RunProfile.Difficulty), session->EffectiveLevel, session->RunSnapshot.AverageItemLevel,
+            session->TotalMobs, session->TotalBosses);
+        if (Map* map = sMapMgr->FindMap(session->MapId, session->InstanceId))
+            for (auto const& actor : session->SpawnedCreatures)
+                if (actor.IsBoss)
+                    if (Creature* creature = map->GetCreature(actor.Guid))
+                        handler->PSendSysMessage("Boss {}: health={} scale={:.3f} collision={:.2f}x{:.2f} "
+                            "damage={:.1f}-{:.1f}",
+                            creature->GetEntry(), creature->GetMaxHealth(), creature->GetObjectScale(),
+                            creature->GetCollisionWidth(), creature->GetCollisionHeight(),
+                            creature->GetFloatValue(UNIT_FIELD_MINDAMAGE),
+                            creature->GetFloatValue(UNIT_FIELD_MAXDAMAGE));
+
+        return true;
+    }
+
+    static bool Teleport(ChatHandler* handler, bool out)
+    {
+        std::string error;
+        bool result = sDungeonMasterMgr->TeleportExpeditionPlayer(handler->GetPlayer(), out, error);
+        if (!result)
+            handler->SendSysMessage(error);
+
+        return result;
+    }
+    static bool HandleIn(ChatHandler* handler) { return Teleport(handler, false); }
+    static bool HandleOut(ChatHandler* handler) { return Teleport(handler, true); }
+    static bool HandleLeave(ChatHandler* handler)
+    {
+        std::string error;
+        bool result = sDungeonMasterMgr->LeaveExpedition(handler->GetPlayer(), error);
+        if (!result)
+            handler->SendSysMessage(error);
+
+        return result;
     }
 
     static bool HandleReload(ChatHandler* h)

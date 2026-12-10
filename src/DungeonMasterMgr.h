@@ -6,10 +6,11 @@
 #ifndef DUNGEON_MASTER_MGR_H
 #define DUNGEON_MASTER_MGR_H
 
-#include "DMTypes.h"
 #include "DMConfig.h"
-#include <mutex>
+#include "DMTypes.h"
+
 #include <map>
+#include <mutex>
 #include <unordered_map>
 
 class Player;
@@ -40,6 +41,11 @@ public:
     void      EndSession(uint32 sessionId, bool success);
     void      AbandonSession(uint32 sessionId);
     void      CleanupRoguelikeSession(uint32 sessionId, bool success);
+
+    Session* CreateExpedition(Player* leader, Expedition::Mode mode, Expedition::Tier tier, std::string& error);
+    bool TeleportExpeditionPlayer(Player* player, bool out, std::string& error);
+    bool LeaveExpedition(Player* player, std::string& error);
+    void ReleaseExpeditionBinds(Session const& session);
 
     // Session ops
     bool StartDungeon(Session* session);
@@ -111,17 +117,18 @@ public:
     void ScaleSummonedCreature(Creature* creature, Session* session);
 
 private:
-    std::vector<SpawnPoint> GetSpawnPointsForMap(uint32 mapId);
+    std::vector<SpawnPoint> GetSpawnPointsForMap(uint32 mapId, uint32 bossCandidates = 0);
     uint32 SelectCreatureForTheme(const Theme* theme, bool isBoss, const Session* session = nullptr);
-    uint32 SelectDungeonBoss(const Theme* theme);
+    uint32 SelectDungeonBoss(const Theme* theme, Session const* session = nullptr);
 
     void   GiveGoldReward(Player* player, uint32 amount);
-    void   GiveItemReward(Player* player, uint8 rewardLevel, uint8 quality);
+    void   GiveItemReward(Player* player, uint8 rewardLevel, uint8 quality, Session const* session = nullptr);
     void   MailItemReward(Player* player, uint8 level, uint8 quality,
                           const std::string& subject, const std::string& body);
     void   GiveKillXP(Session* session, bool isBoss, bool isElite);
-    uint32 SelectRewardItem(uint8 level, uint8 quality, uint32 playerClass);
-    uint32 SelectLootItem(uint8 level, uint8 minQuality, uint8 maxQuality, bool equipmentOnly = false, uint32 playerClass = 0);
+    uint32 SelectRewardItem(uint8 level, uint8 quality, uint32 playerClass, Session const* session = nullptr);
+    uint32 SelectLootItem(uint8 level, uint8 minQuality, uint8 maxQuality, bool equipmentOnly = false,
+                          uint32 playerClass = 0, Session const* session = nullptr);
 
     float CalculateHealthMultiplier(const Session* session) const;
     float CalculateDamageMultiplier(const Session* session) const;
@@ -138,7 +145,7 @@ private:
     std::unordered_map<uint32, uint32>       _instanceToSession;
     std::unordered_map<ObjectGuid, uint32>   _playerToSession;
     uint32 _nextSessionId = 1;
-    mutable std::mutex _sessionMutex;
+    mutable std::recursive_mutex _sessionMutex;
 
     std::unordered_map<ObjectGuid, uint64>   _cooldowns;
     mutable std::mutex _cooldownMutex;
@@ -149,6 +156,8 @@ private:
     std::unordered_map<uint32, std::vector<CreaturePoolEntry>> _creaturesByType;
     std::unordered_map<uint32, std::vector<CreaturePoolEntry>> _bossCreatures;
     std::unordered_map<uint32, std::vector<CreaturePoolEntry>> _dungeonBossPool;
+    std::unordered_map<uint32, std::vector<CreaturePoolEntry>> _raidBossPool;
+    std::unordered_map<uint32, std::vector<CreaturePoolEntry>> _raidTrashPool;
 
     std::map<std::pair<uint8,uint8>, ClassLevelStatEntry> _classLevelStats;
     std::unordered_map<uint32, std::vector<ObjectGuid>> _instanceCreatureGuids;

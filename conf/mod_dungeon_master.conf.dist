@@ -350,3 +350,86 @@ DungeonMaster.Roguelike.MaxBuffs = 20
 # DungeonMaster.Roguelike.Buff.8  = "48469,Gift of the Wild,100"
 # DungeonMaster.Roguelike.Buff.9  = "19506,Trueshot Aura,70"
 # DungeonMaster.Roguelike.Buff.10 = "24932,Leader of the Pack,70"
+
+# Random Expeditions
+
+DungeonMaster.Expedition.Enable = 1
+
+# Empty instances retain their enemies, seed and progress for this long after the last participant leaves.
+# Challenge timers continue while outside. Invalid values use the default.
+# Range: 30-7200 seconds
+# Default: 900
+DungeonMaster.Expedition.EmptyGraceSeconds = 900
+
+# Maximum generated trash actors. Invalid values use the default.
+# Range: 10-300
+# Default: 160
+DungeonMaster.Expedition.MaximumMobs = 160
+
+# Profiles use DungeonMaster.Expedition.<Party|Raid10|Raid25>.<Normal|Heroic|Mythic>.<Option>.
+# All entry requirements are combined with AND; equality satisfies a threshold.
+# Equipped iLvl uses core GetAverageItemLevelForDF: no shirt/tabard/ranged/offhand; empty slots count as zero.
+# Bots count toward group size, level and iLvl. Raids retain their selected mode's full combat budget.
+# Reload affects new runs; active runs retain the profile captured at start.
+# Invalid profiles are disabled, not silently opened. Unspecified options use per-profile defaults.
+#
+# Enable: 0/1; default 1.
+# MinLevel, MaxLevel: 1-80; default Party 10/20/30 (Normal/Heroic/Mythic), Raid 80; maximum 80.
+# UseAverageLevel: 0/1; default 0 (every member must meet MinLevel; MaxLevel always applies to everyone).
+# MinAverageILvl, MinMemberILvl: finite value >=0; default member 0, average see explicit profiles below.
+# MaxLevelSpread: 0-79; default 79.
+# MinParticipants: 1 through mode capacity; default Party 1, Raid10 10, Raid25 25.
+# HealthMultiplier: 0.1-20; default Normal 1, Heroic 1.55, Mythic 2.1.
+# DamageMultiplier: 0.1-10; default Normal 1, Heroic 1.25, Mythic 1.5.
+# GearReference: finite value >=0; default MinAverageILvl at profile creation; 0 disables gear scaling.
+# GearMinimum: 0.5-1; default 0.9. GearMaximum: 1-2; default 1.15.
+# LootMinILvl, LootMaxILvl: 1-284 and min <= max; level-80 reward band.
+#   Below 80, expansion-aware level bands override this, and RequiredLevel may not exceed recipient level.
+# BossDrops: 1-8; default Party 2/3/4, Raid10 3/4/5, Raid25 4/5/6 (Normal/Heroic/Mythic).
+# GoldCapCopper: 0-100000000; default 1000000; caps corpse gold budget and personal completion gold.
+# Missing suitable gear gives gold only, never gear outside the allowed band.
+
+DungeonMaster.Expedition.Party.Normal.MinLevel = 10
+DungeonMaster.Expedition.Party.Normal.MinAverageILvl = 0
+DungeonMaster.Expedition.Party.Normal.LootMinILvl = 187
+DungeonMaster.Expedition.Party.Normal.LootMaxILvl = 200
+
+DungeonMaster.Expedition.Party.Heroic.MinLevel = 20
+DungeonMaster.Expedition.Party.Heroic.MinAverageILvl = 0
+DungeonMaster.Expedition.Party.Heroic.LootMinILvl = 200
+DungeonMaster.Expedition.Party.Heroic.LootMaxILvl = 219
+
+DungeonMaster.Expedition.Party.Mythic.MinLevel = 30
+DungeonMaster.Expedition.Party.Mythic.MinAverageILvl = 0
+DungeonMaster.Expedition.Party.Mythic.LootMinILvl = 219
+DungeonMaster.Expedition.Party.Mythic.LootMaxILvl = 232
+
+DungeonMaster.Expedition.Raid10.Normal.MinLevel = 80
+DungeonMaster.Expedition.Raid10.Normal.MinAverageILvl = 200
+DungeonMaster.Expedition.Raid10.Normal.LootMinILvl = 200
+DungeonMaster.Expedition.Raid10.Normal.LootMaxILvl = 219
+
+DungeonMaster.Expedition.Raid10.Heroic.MinLevel = 80
+DungeonMaster.Expedition.Raid10.Heroic.MinAverageILvl = 213
+DungeonMaster.Expedition.Raid10.Heroic.LootMinILvl = 219
+DungeonMaster.Expedition.Raid10.Heroic.LootMaxILvl = 239
+
+DungeonMaster.Expedition.Raid10.Mythic.MinLevel = 80
+DungeonMaster.Expedition.Raid10.Mythic.MinAverageILvl = 226
+DungeonMaster.Expedition.Raid10.Mythic.LootMinILvl = 239
+DungeonMaster.Expedition.Raid10.Mythic.LootMaxILvl = 251
+
+DungeonMaster.Expedition.Raid25.Normal.MinLevel = 80
+DungeonMaster.Expedition.Raid25.Normal.MinAverageILvl = 213
+DungeonMaster.Expedition.Raid25.Normal.LootMinILvl = 213
+DungeonMaster.Expedition.Raid25.Normal.LootMaxILvl = 232
+
+DungeonMaster.Expedition.Raid25.Heroic.MinLevel = 80
+DungeonMaster.Expedition.Raid25.Heroic.MinAverageILvl = 226
+DungeonMaster.Expedition.Raid25.Heroic.LootMinILvl = 232
+DungeonMaster.Expedition.Raid25.Heroic.LootMaxILvl = 251
+
+DungeonMaster.Expedition.Raid25.Mythic.MinLevel = 80
+DungeonMaster.Expedition.Raid25.Mythic.MinAverageILvl = 239
+DungeonMaster.Expedition.Raid25.Mythic.LootMinILvl = 251
+DungeonMaster.Expedition.Raid25.Mythic.LootMaxILvl = 264

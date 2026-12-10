@@ -3,11 +3,11 @@
  * Player death handling: blocks spirit release, checks for wipe.
  */
 
-#include "ScriptMgr.h"
-#include "Player.h"
 #include "Creature.h"
-#include "DungeonMasterMgr.h"
 #include "DMConfig.h"
+#include "DungeonMasterMgr.h"
+#include "Player.h"
+#include "ScriptMgr.h"
 
 using namespace DungeonMaster;
 
@@ -25,7 +25,8 @@ public:
         if (!session || !session->IsActive())
             return;
 
-        if (player->GetMapId() != session->MapId)
+        if (player->GetMapId() != session->MapId || (session->ExpeditionRun
+            && player->GetInstanceId() != session->InstanceId))
             return;
 
         sDungeonMasterMgr->HandlePlayerDeath(player, session);

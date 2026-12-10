@@ -21,7 +21,7 @@ inline std::string BuildBossSpawnPointQuery(uint32 mapId)
         "JOIN creature_template ct ON c.id = ct.entry "
         "LEFT JOIN creature_immunities ci ON ci.ID = ct.CreatureImmunitiesId "
         "WHERE c.map = " + std::to_string(mapId) + " "
-        "AND COALESCE(ci.MechanicsMask, 0) > 0 "
+        "AND (COALESCE(ci.MechanicsMask, 0) > 0 OR ct.`rank`=3) "
         "AND ct.`rank` >= 1 "
         "ORDER BY COALESCE(ci.MechanicsMask, 0) DESC";
 }

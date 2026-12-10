@@ -1,8 +1,9 @@
 // mod-dungeon-master — module entry point
 // Function name must match AC_ADD_SCRIPT_LOADER convention
 
-#include "ScriptMgr.h"
+#include "DMExpeditionRuntime.h"
 #include "Log.h"
+#include "ScriptMgr.h"
 
 void AddSC_npc_dungeon_master();
 void AddSC_dm_player_script();
@@ -16,6 +17,7 @@ void Addmod_dungeon_masterScripts()
 {
     LOG_INFO("module", "DungeonMaster: Registering scripts...");
 
+    DungeonMaster::RegisterExpeditionRuntimeScripts();
     AddSC_npc_dungeon_master();
     AddSC_dm_player_script();
     AddSC_dm_world_script();

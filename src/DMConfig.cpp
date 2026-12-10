@@ -5,9 +5,11 @@
 
 #include "DMConfig.h"
 #include "Config.h"
+#include "DBCStores.h"
 #include "Log.h"
-#include <sstream>
+
 #include <algorithm>
+#include <sstream>
 
 namespace DungeonMaster
 {
@@ -240,6 +242,10 @@ void DMConfig::LoadDungeons()
 
     static const Def kDungeons[] =
     {
+        // Raid scenery is used only by the isolated expedition path.
+        { 249, "Onyxia's Lair",        80, 80 },
+        { 409, "Molten Core",          60, 80 },
+        { 533, "Naxxramas",            80, 80 },
         // Classic
         { 389, "Ragefire Chasm",       13, 20 },
         {  36, "Deadmines",            15, 25 },
@@ -350,7 +356,8 @@ std::vector<const DungeonInfo*> DMConfig::GetDungeonsForLevel(uint8 minLevel, ui
 {
     std::vector<const DungeonInfo*> out;
     for (const auto& d : _dungeons)
-        if (d.MaxLevel >= minLevel && d.MinLevel <= maxLevel && d.IsAvailable)
+        if (d.MapId != 249 && d.MapId != 409 && d.MapId != 533
+            && d.MaxLevel >= minLevel && d.MinLevel <= maxLevel && d.IsAvailable)
             out.push_back(&d);
     return out;
 }

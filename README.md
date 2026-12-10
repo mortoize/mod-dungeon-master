@@ -1,3 +1,10 @@
+> This fork adds **Random Expeditions**: independent Party / Raid 10 / Raid 25 modes and
+> Normal / Heroic / Mythic difficulties, configurable level/iLvl gates, bounded rewards, room-fit models,
+> generated boss AI and temporary teleport out/in. See [the current usage guide](docs/RANDOM_EXPEDITIONS.md).
+>
+> The upstream documentation below describes the historical challenge/roguelike flows. The new expedition
+> menu rolls map and theme automatically. Original work: [trauntrow/mod-dungeon-master](https://github.com/trauntrow/mod-dungeon-master).
+
 # mod-dungeon-master
 
 A procedural dungeon challenge system for **AzerothCore** (WotLK 3.3.5a).

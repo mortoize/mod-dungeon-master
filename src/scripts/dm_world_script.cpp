@@ -3,13 +3,14 @@
  * Server lifecycle hooks: config load, startup, update tick, shutdown.
  */
 
-#include "ScriptMgr.h"
-#include "DungeonMasterMgr.h"
-#include "RoguelikeMgr.h"
 #include "DMConfig.h"
-#include "SpellMgr.h"
-#include "SpellInfo.h"
+#include "DMExpeditionRuntime.h"
+#include "DungeonMasterMgr.h"
 #include "Log.h"
+#include "RoguelikeMgr.h"
+#include "ScriptMgr.h"
+#include "SpellInfo.h"
+#include "SpellMgr.h"
 
 using namespace DungeonMaster;
 
@@ -21,6 +22,7 @@ public:
     void OnAfterConfigLoad(bool reload) override
     {
         sDMConfig->LoadConfig(reload);
+        LoadExpeditionSettings();
     }
 
     void OnStartup() override
@@ -44,6 +46,7 @@ public:
             LOG_INFO("module", "DungeonMaster: Patched BoK (25898) StackAmount → 255 for roguelike buff stacking.");
         }
 
+        LoadGeneratedModelBounds();
         sDungeonMasterMgr->Initialize();
         sRoguelikeMgr->Initialize();
 

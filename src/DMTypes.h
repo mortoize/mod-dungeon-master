@@ -6,9 +6,11 @@
 #ifndef DM_TYPES_H
 #define DM_TYPES_H
 
+#include "DMExpeditionPolicy.h"
 #include "Define.h"
 #include "ObjectGuid.h"
 #include "Position.h"
+
 #include <string>
 #include <vector>
 
@@ -109,6 +111,11 @@ struct PlayerSessionData
     uint32      MobsKilled   = 0;
     uint32      BossesKilled = 0;
     uint32      Deaths       = 0;
+    bool        ReturnCaptured = false;
+    uint8       OriginalDungeonDifficulty = 0;
+    uint8       OriginalRaidDifficulty = 0;
+    uint64      LastTeleport = 0;
+    float       StartingItemLevel = 0.0f;
 };
 
 struct Session
@@ -145,6 +152,17 @@ struct Session
     uint32  Wipes       = 0;
 
     Position EntrancePos;
+    bool ExpeditionRun = false;
+    Expedition::Profile RunProfile;
+    Expedition::Snapshot RunSnapshot;
+    Expedition::LootBand LootLimits;
+    uint64 Seed = 0;
+    mutable Expedition::RandomStream ContentRandom;
+    mutable Expedition::RandomStream LootRandom;
+    uint64 EmptySince = 0;
+    uint8 NativeDifficulty = 0;
+    uint8 OriginalGroupDifficulty = 0;
+    ObjectGuid OriginalGroupGuid;
 
     bool IsSessionCreature(ObjectGuid guid) const
     {
