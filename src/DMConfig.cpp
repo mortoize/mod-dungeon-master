@@ -377,7 +377,7 @@ void DMConfig::LoadRoguelikeBuffPool()
     for (uint32 i = 1; i <= MAX_ROGUELIKE_BUFFS; ++i)
     {
         std::string val = sConfigMgr->GetOption<std::string>(
-            "DungeonMaster.Roguelike.Buff." + std::to_string(i), "");
+            "DungeonMaster.Roguelike.Buff." + std::to_string(i), "", false);
         if (val.empty())
             break;
 

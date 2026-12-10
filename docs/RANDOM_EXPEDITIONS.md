@@ -13,7 +13,7 @@ Talk to the Dungeon Master and choose **Begin a Random Expedition**:
 4. Select **Enter Random Instance**. The map, theme, enemy models and boss loadouts are rolled now.
 
 Only the group leader starts a run. Every member must be online, alive, outside instances and out of combat.
-Bots count toward group power, levels, equipment and capacity. Raid modes require a raid group.
+Bots count toward group power, levels, equipment and capacity. Raid modes require a raid group. Party requires a party or solo character; convert the group first.
 A smaller raid can be allowed in configuration, but it retains the selected raid mode's full combat budget.
 Existing normal instance bindings are preserved: a map with a binding on any participant is skipped.
 Native access requirements still apply. Recommended dungeon level is not used as an artificial entry restriction.

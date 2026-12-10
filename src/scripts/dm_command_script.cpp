@@ -50,7 +50,7 @@ public:
     {
         if (mode > 2 || tier > 2)
         {
-            handler->SendSysMessage("Usage: .dm start <player> <mode 0/1/2> <difficulty 0/1/2>");
+            handler->SendErrorMessage("Usage: .dm start <player> <mode 0/1/2> <difficulty 0/1/2>");
             return false;
         }
         Player* player = ObjectAccessor::FindPlayerByName(name);
@@ -59,7 +59,7 @@ public:
                                                                Expedition::Tier(tier), error);
         if (!session)
         {
-            handler->SendSysMessage(error);
+            handler->SendErrorMessage(error);
             return false;
         }
         handler->PSendSysMessage("Expedition {} started for {}.", session->SessionId, name);
@@ -69,13 +69,16 @@ public:
     static bool HandleTravel(ChatHandler* handler, std::string const& name, std::string const& direction)
     {
         if (direction != "in" && direction != "out")
+        {
+            handler->SendErrorMessage("Usage: .dm travel <player> in|out");
             return false;
+        }
 
         std::string error;
         bool result = sDungeonMasterMgr->TeleportExpeditionPlayer(ObjectAccessor::FindPlayerByName(name),
                                                                   direction == "out", error);
         if (!result)
-            handler->SendSysMessage(error);
+            handler->SendErrorMessage(error);
 
         return result;
     }
@@ -87,20 +90,22 @@ public:
             return false;
 
         handler->PSendSysMessage("Run {}: seed={} map={} instance={} mode={} tier={} "
-            "level={} ilvl={:.1f} mobs={} bosses={}",
+            "level={} ilvl={:.1f} mobs={} bosses={} loot={}-{}",
             id, session->Seed, session->MapId, session->InstanceId, uint32(session->RunProfile.RunMode),
             uint32(session->RunProfile.Difficulty), session->EffectiveLevel, session->RunSnapshot.AverageItemLevel,
-            session->TotalMobs, session->TotalBosses);
+            session->TotalMobs, session->TotalBosses, session->LootLimits.Minimum, session->LootLimits.Maximum);
         if (Map* map = sMapMgr->FindMap(session->MapId, session->InstanceId))
             for (auto const& actor : session->SpawnedCreatures)
                 if (actor.IsBoss)
                     if (Creature* creature = map->GetCreature(actor.Guid))
-                        handler->PSendSysMessage("Boss {}: health={} scale={:.3f} collision={:.2f}x{:.2f} "
-                            "damage={:.1f}-{:.1f}",
-                            creature->GetEntry(), creature->GetMaxHealth(), creature->GetObjectScale(),
+                        handler->PSendSysMessage("Boss {}: health={}/{} scale={:.3f} collision={:.2f}x{:.2f} "
+                            "damage={:.1f}-{:.1f} pos={:.2f},{:.2f},{:.2f},{:.2f}",
+                            creature->GetEntry(), creature->GetHealth(), creature->GetMaxHealth(),
+                            creature->GetObjectScale(),
                             creature->GetCollisionWidth(), creature->GetCollisionHeight(),
                             creature->GetFloatValue(UNIT_FIELD_MINDAMAGE),
-                            creature->GetFloatValue(UNIT_FIELD_MAXDAMAGE));
+                            creature->GetFloatValue(UNIT_FIELD_MAXDAMAGE), creature->GetPositionX(),
+                            creature->GetPositionY(), creature->GetPositionZ(), creature->GetOrientation());
 
         return true;
     }
@@ -110,7 +115,7 @@ public:
         std::string error;
         bool result = sDungeonMasterMgr->TeleportExpeditionPlayer(handler->GetPlayer(), out, error);
         if (!result)
-            handler->SendSysMessage(error);
+            handler->SendErrorMessage(error);
 
         return result;
     }
@@ -121,7 +126,7 @@ public:
         std::string error;
         bool result = sDungeonMasterMgr->LeaveExpedition(handler->GetPlayer(), error);
         if (!result)
-            handler->SendSysMessage(error);
+            handler->SendErrorMessage(error);
 
         return result;
     }

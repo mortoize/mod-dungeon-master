@@ -212,6 +212,9 @@ private:
         MenuLine(player, Expedition::ModeName(selection.Mode), Note);
         std::string error;
         auto players = CollectExpeditionMembers(player, error);
+        if (error.empty())
+            error = ExpeditionGroupFailure(player, selection.Mode);
+
         auto snapshot = SnapshotExpeditionMembers(players);
         if (!error.empty())
             MenuLine(player, error, Note);
@@ -238,6 +241,9 @@ private:
         auto profile = GetExpeditionProfile(selection.Mode, selection.Tier);
         std::string error;
         auto players = CollectExpeditionMembers(player, error);
+        if (error.empty())
+            error = ExpeditionGroupFailure(player, selection.Mode);
+
         auto snapshot = SnapshotExpeditionMembers(players);
         MenuLine(player, Acore::StringFormat("{} / {}", Expedition::ModeName(selection.Mode),
              Expedition::TierName(selection.Tier)), Note);

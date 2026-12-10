@@ -156,6 +156,21 @@ void RecoverOrphanedExpeditionBinds(Player* player)
     } while (result->NextRow());
 }
 
+std::string ExpeditionGroupFailure(Player* leader, Expedition::Mode mode)
+{
+    if (!leader || !Expedition::Capacity(mode))
+        return "This expedition profile is unavailable.";
+
+    Group* group = leader->GetGroup();
+    if (mode == Expedition::Mode::Party && group && group->isRaidGroup())
+        return "Convert your raid to a party before selecting Party.";
+
+    if (mode != Expedition::Mode::Party && (!group || !group->isRaidGroup()))
+        return "Create a raid group before selecting a raid expedition.";
+
+    return {};
+}
+
 std::vector<Player*> CollectExpeditionMembers(Player* leader, std::string& failure)
 {
     failure.clear();
@@ -211,6 +226,10 @@ Session* DungeonMasterMgr::CreateExpedition(Player* leader, Expedition::Mode mod
     if (!error.empty())
         return nullptr;
 
+    error = ExpeditionGroupFailure(leader, mode);
+    if (!error.empty())
+        return nullptr;
+
     auto profile = GetExpeditionProfile(mode, tier);
     auto snapshot = SnapshotExpeditionMembers(players);
     if (!Settings.Enabled || !sDMConfig->IsEnabled())
@@ -222,11 +241,6 @@ Session* DungeonMasterMgr::CreateExpedition(Player* leader, Expedition::Mode mod
         return nullptr;
 
     Group* group = leader->GetGroup();
-    if (mode != Expedition::Mode::Party && (!group || !group->isRaidGroup()))
-    {
-        error = "Create a raid group before selecting a raid expedition.";
-        return nullptr;
-    }
     for (Player* player : players)
         if (GetSessionByPlayer(player->GetGUID()) || IsOnCooldown(player->GetGUID())
             || sRoguelikeMgr->IsPlayerInRun(player->GetGUID()))

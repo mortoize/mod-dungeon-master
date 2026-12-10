@@ -1089,6 +1089,21 @@ void DungeonMasterMgr::PopulateDungeon(Session* session, InstanceMap* map)
 {
     if (!session || !map) return;
 
+    ObjectGuid referenceGuid;
+    if (session->ExpeditionRun)
+    {
+        for (auto const& entry : map->GetPlayers())
+            if (Player* player = entry.GetSource(); player && player->IsInWorld()
+                && session->HasPlayer(player->GetGUID()) && Expedition::SameInstance(
+                    session->MapId, session->InstanceId, player->GetMapId(), player->GetInstanceId()))
+            {
+                referenceGuid = player->GetGUID();
+                break;
+            }
+        if (!referenceGuid)
+            return;
+    }
+
     LOG_INFO("module", "DungeonMaster: PopulateDungeon ENTRY — session {} map {} instId {} mobs {} bosses {}",
         session->SessionId, session->MapId, map->GetInstanceId(),
         session->TotalMobs, session->TotalBosses);
@@ -1151,20 +1166,28 @@ void DungeonMasterMgr::PopulateDungeon(Session* session, InstanceMap* map)
     if (session->SpawnPoints.empty())
     {
         LOG_ERROR("module", "DungeonMaster: No spawn points for map {}", session->MapId);
+        if (session->ExpeditionRun)
+        {
+            session->State = SessionState::Failed;
+            session->EndTime = GameTime::GetGameTime().count();
+        }
         return;
     }
 
     if (session->ExpeditionRun)
     {
-        Player* reference = ObjectAccessor::FindPlayer(session->LeaderGuid);
-        if (reference)
         {
-            PathGenerator path(reference);
-            path.SetUseStraightPath(true);
             std::vector<SpawnPoint> reachable;
             for (auto point : session->SpawnPoints)
             {
                 map->LoadGrid(point.Pos.GetPositionX(), point.Pos.GetPositionY());
+                Player* reference = ObjectAccessor::FindPlayer(referenceGuid);
+                if (!reference || !reference->IsInWorld() || !Expedition::SameInstance(
+                    session->MapId, session->InstanceId, reference->GetMapId(), reference->GetInstanceId()))
+                    return;
+
+                PathGenerator path(reference);
+                path.SetUseStraightPath(true);
                 float floor = map->GetHeight(point.Pos);
                 if (!std::isfinite(floor) || std::abs(floor - point.Pos.GetPositionZ()) > 3.0f)
                     continue;
@@ -1183,6 +1206,8 @@ void DungeonMasterMgr::PopulateDungeon(Session* session, InstanceMap* map)
                 point.DistanceFromEntrance = distance;
                 reachable.push_back(point);
             }
+            LOG_INFO("module", "DungeonMaster: Expedition {} reached {}/{} spawn points using participant {}",
+                session->SessionId, reachable.size(), session->SpawnPoints.size(), referenceGuid.ToString());
             std::sort(reachable.begin(), reachable.end(), [](SpawnPoint const& a, SpawnPoint const& b)
             {
                 return a.DistanceFromEntrance < b.DistanceFromEntrance;

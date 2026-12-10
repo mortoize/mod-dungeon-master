@@ -27,6 +27,7 @@ void LoadExpeditionSettings();
 void RecoverOrphanedExpeditionBinds(Player* player);
 ExpeditionSettings const& GetExpeditionSettings();
 Expedition::Profile GetExpeditionProfile(Expedition::Mode mode, Expedition::Tier tier);
+std::string ExpeditionGroupFailure(Player* leader, Expedition::Mode mode);
 std::vector<Player*> CollectExpeditionMembers(Player* leader, std::string& failure);
 Expedition::Snapshot SnapshotExpeditionMembers(std::vector<Player*> const& players);
 bool IsExpeditionInstance(uint32 instanceId);
