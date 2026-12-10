@@ -58,13 +58,7 @@ public:
         if (!creature)
             return;
 
-        Player* player = nullptr;
-        if (killer)
-        {
-            player = killer->ToPlayer();
-            if (!player && killer->GetOwner())
-                player = killer->GetOwner()->ToPlayer();
-        }
+        Player* player = killer ? killer->GetCharmerOrOwnerPlayerOrPlayerItself() : nullptr;
 
         Session* session = nullptr;
         if (player)

@@ -1948,7 +1948,8 @@ void DungeonMasterMgr::OnCreatureDeathHook(Creature* creature)
     {
         if (!session.IsActive())
             continue;
-        if (creature->GetMapId() != session.MapId)
+        if (creature->GetMapId() != session.MapId || (session.ExpeditionRun
+            && creature->GetInstanceId() != session.InstanceId))
             continue;
 
         for (auto& sc : session.SpawnedCreatures)
@@ -2674,7 +2675,8 @@ void DungeonMasterMgr::FillCreatureLoot(Creature* creature, Session* session, bo
     uint32 baseGold = isBoss ? (level * 2000u) : (level * 200u);
     loot.gold = std::max(500u, baseGold + DrawLoot<uint32>(session, 0, baseGold / 3));
     if (session->ExpeditionRun)
-        loot.gold = std::min(loot.gold, session->RunProfile.GoldCap / std::max(1u, session->TotalMobs));
+        loot.gold = std::min(loot.gold, session->RunProfile.GoldCap
+            / std::max(1u, session->TotalMobs + session->TotalBosses));
 
     // Item drops
     uint32 itemsAdded = 0;

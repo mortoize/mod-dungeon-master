@@ -493,6 +493,12 @@ void SetGeneratedWeaponDamage(Creature* creature, float minimum, float maximum)
     creature->SetStatFlatModifier(UNIT_MOD_DAMAGE_MAINHAND, TOTAL_VALUE, 0);
     creature->SetStatPctModifier(UNIT_MOD_DAMAGE_MAINHAND, BASE_PCT, 1);
     creature->SetStatPctModifier(UNIT_MOD_DAMAGE_MAINHAND, TOTAL_PCT, 1);
+    // A later debuff recalculates AP from UnitMods; resetting only the visible
+    // fields would bring back the source template's attack power during combat.
+    creature->SetStatFlatModifier(UNIT_MOD_ATTACK_POWER, BASE_VALUE, 0);
+    creature->SetStatFlatModifier(UNIT_MOD_ATTACK_POWER, TOTAL_VALUE, 0);
+    creature->SetStatPctModifier(UNIT_MOD_ATTACK_POWER, BASE_PCT, 1);
+    creature->SetStatPctModifier(UNIT_MOD_ATTACK_POWER, TOTAL_PCT, 1);
     creature->SetInt32Value(UNIT_FIELD_ATTACK_POWER, 0);
     creature->SetUInt32Value(UNIT_FIELD_ATTACK_POWER_MODS, 0);
     creature->SetFloatValue(UNIT_FIELD_ATTACK_POWER_MULTIPLIER, 0);
