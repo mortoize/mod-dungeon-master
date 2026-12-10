@@ -1325,8 +1325,9 @@ void DungeonMasterMgr::PopulateDungeon(Session* session, InstanceMap* map)
         {
             float dmgBase  = baseStats->BaseDamage;
             float apBonus  = static_cast<float>(baseStats->AttackPower) / 14.0f;
-            float atkTime  = static_cast<float>(c->GetCreatureTemplate()->BaseAttackTime) / 1000.0f;
-            if (atkTime <= 0.0f) atkTime = 2.0f;
+            // SetGeneratedWeaponDamage uses a fixed two-second attack interval;
+            // a cosmetic source template must not change the selected damage budget.
+            float atkTime = 2.0f;
 
             float minDmg = (dmgBase + apBonus) * atkTime * effectiveDmgMult * extraDmgMult;
             float maxDmg = ((dmgBase * 1.15f) + apBonus) * atkTime * effectiveDmgMult * extraDmgMult;
