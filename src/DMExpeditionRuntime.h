@@ -24,6 +24,7 @@ struct ExpeditionSettings
     bool Enabled = true;
 };
 void LoadExpeditionSettings();
+void RecoverOrphanedExpeditionBinds(Player* player);
 ExpeditionSettings const& GetExpeditionSettings();
 Expedition::Profile GetExpeditionProfile(Expedition::Mode mode, Expedition::Tier tier);
 std::vector<Player*> CollectExpeditionMembers(Player* leader, std::string& failure);

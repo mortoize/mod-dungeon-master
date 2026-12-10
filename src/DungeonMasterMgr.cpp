@@ -33,6 +33,7 @@
 #include "RoguelikeMgr.h"
 #include "SpellAuraEffects.h"
 #include "SpellAuras.h"
+#include "TemporarySummon.h"
 #include "World.h"
 #include "WorldSession.h"
 
@@ -1021,102 +1022,64 @@ std::vector<SpawnPoint> DungeonMasterMgr::GetSpawnPointsForMap(uint32 mapId, uin
 // Instance population
 void DungeonMasterMgr::ClearDungeonCreatures(InstanceMap* map)
 {
-    if (!map) return;
+    if (!map)
+        return;
 
-    uint32 npcEntry = sDMConfig->GetNpcEntry();
-    uint32 totalRemoved = 0;
-
-    // Phase 1: despawn our tracked creatures
     uint32 instanceId = map->GetInstanceId();
-    auto guidIt = _instanceCreatureGuids.find(instanceId);
-    if (guidIt != _instanceCreatureGuids.end())
+    std::set<ObjectGuid> candidates;
+    if (auto tracked = _instanceCreatureGuids.find(instanceId); tracked != _instanceCreatureGuids.end())
     {
-        for (const ObjectGuid& guid : guidIt->second)
-        {
-            Creature* c = map->GetCreature(guid);
-            if (c && c->IsInWorld())
-            {
-                c->DespawnOrUnsummon();
-                ++totalRemoved;
-            }
-        }
-        guidIt->second.clear();
+        candidates.insert(tracked->second.begin(), tracked->second.end());
+        tracked->second.clear();
     }
+    for (auto const& pair : map->GetCreatureBySpawnIdStore())
+        if (pair.second && pair.second->IsInWorld())
+            candidates.insert(pair.second->GetGUID());
 
-    uint32 dbRemoved = 0;
-
-    // Phase 2: despawn DB-spawned creatures
-    std::vector<Creature*> dbCreatures;
-    auto const& store = map->GetCreatureBySpawnIdStore();
-    for (auto const& pair : store)
-    {
-        Creature* c = pair.second;
-        if (c && c->IsInWorld() && !c->IsPet() && !c->IsGuardian()
-            && !c->IsTotem() && c->GetEntry() != npcEntry)
+    for (auto const& reference : map->GetPlayers())
+        if (Player* player = reference.GetSource(); player && player->IsInWorld())
         {
-            dbCreatures.push_back(c);
-        }
-    }
+            std::list<Creature*> nearby;
+            player->GetCreatureListWithEntryInGrid(nearby, 0, 5000.0f);
+            for (Creature* creature : nearby)
+                if (creature && creature->IsInWorld())
+                    candidates.insert(creature->GetGUID());
 
-    for (Creature* c : dbCreatures)
-    {
-        if (c && c->IsInWorld() && !c->IsPet() && !c->IsGuardian()
-            && !c->IsTotem() && c->GetEntry() != npcEntry)
-        {
-            c->SetRespawnTime(7 * DAY);
-            c->DespawnOrUnsummon();
-            ++dbRemoved;
-        }
-    }
-
-    // Phase 3: grid sweep for script-spawned creatures
-    uint32 gridRemoved = 0;
-    Map::PlayerList const& players = map->GetPlayers();
-    for (auto const& itr : players)
-    {
-        Player* p = itr.GetSource();
-        if (!p || !p->IsInWorld()) continue;
-
-        std::list<Creature*> gridCreatures;
-        p->GetCreatureListWithEntryInGrid(gridCreatures, 0, 5000.0f);
-
-        for (Creature* c : gridCreatures)
-        {
-            if (!c || !c->IsInWorld()) continue;
-            if (c->IsPet() || c->IsGuardian() || c->IsTotem()) continue;
-            if (c->GetEntry() == npcEntry) continue;
-
-            c->SetRespawnTime(7 * DAY);
-            c->DespawnOrUnsummon();
-            ++gridRemoved;
+            break;
         }
 
-        // Only need one player's grid sweep (the grid search radius
-        // is large enough to cover the entire dungeon)
-        break;
-    }
+    uint32 removed = 0;
+    for (ObjectGuid guid : candidates)
+    {
+        Creature* creature = map->GetCreature(guid);
+        if (!creature || !creature->IsInWorld() || creature->IsPet() || creature->IsGuardian()
+            || creature->IsTotem() || creature->GetEntry() == sDMConfig->GetNpcEntry()
+            || creature->GetCharmerOrOwnerPlayerOrPlayerItself()
+            || (creature->IsSummon() && creature->ToTempSummon()->GetSummonerGUID().IsPlayer()))
+            continue;
 
-    LOG_INFO("module", "DungeonMaster: Cleared {} tracked + {} DB + {} grid creatures from map {} (inst {})",
-        totalRemoved, dbRemoved, gridRemoved, map->GetId(), instanceId);
+        creature->SetRespawnTime(7 * DAY);
+        creature->DespawnOrUnsummon();
+        ++removed;
+    }
+    LOG_INFO("module", "DungeonMaster: Cleared {} creatures from map {} (inst {})",
+        removed, map->GetId(), instanceId);
 }
 
 void DungeonMasterMgr::OpenAllDoors(InstanceMap* map)
 {
-    if (!map) return;
+    if (!map)
+        return;
 
-    std::vector<GameObject*> doors;
-    auto const& store = map->GetGameObjectBySpawnIdStore();
-    for (auto const& pair : store)
-    {
-        GameObject* go = pair.second;
-        if (!go || !go->IsInWorld()) continue;
-        if (go->GetGoType() == GAMEOBJECT_TYPE_DOOR || go->GetGoType() == GAMEOBJECT_TYPE_BUTTON)
-            doors.push_back(go);
-    }
+    std::vector<ObjectGuid> doors;
+    for (auto const& pair : map->GetGameObjectBySpawnIdStore())
+        if (GameObject* object = pair.second; object && object->IsInWorld()
+            && (object->GetGoType() == GAMEOBJECT_TYPE_DOOR || object->GetGoType() == GAMEOBJECT_TYPE_BUTTON))
+            doors.push_back(object->GetGUID());
 
-    for (GameObject* go : doors)
-        if (go && go->IsInWorld())
-            go->Delete();
+    for (ObjectGuid guid : doors)
+        if (GameObject* object = map->GetGameObject(guid); object && object->IsInWorld())
+            object->Delete();
 
     LOG_DEBUG("module", "DungeonMaster: Removed {} doors from instance.", doors.size());
 }
@@ -1854,7 +1817,10 @@ uint32 DungeonMasterMgr::SelectDungeonBoss(const Theme* theme, Session const* se
     if (candidates.empty())
     {
         LOG_WARN("module", "DungeonMaster: Dungeon boss pool empty — falling back to generic boss selection.");
-        return SelectCreatureForTheme(theme, true);
+        if (session && session->ExpeditionRun && session->RunProfile.RunMode != Expedition::Mode::Party)
+            return 0;
+
+        return SelectCreatureForTheme(theme, true, session);
     }
 
     std::sort(candidates.begin(), candidates.end());

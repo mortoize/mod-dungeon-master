@@ -19,6 +19,7 @@
 #include "Random.h"
 #include "ScriptMgr.h"
 #include "ScriptedCreature.h"
+#include "SpellInfo.h"
 #include "SpellMgr.h"
 #include "TemporarySummon.h"
 #include "World.h"
@@ -238,7 +239,12 @@ private:
             case Expedition::Ability::Firebolt: spell = 133; break;
             case Expedition::Ability::Frostbolt: spell = 116; break;
             case Expedition::Ability::Shadowbolt: spell = 686; break;
-            case Expedition::Ability::Cleave: spell = 15496; break;
+            case Expedition::Ability::Cleave:
+                // Cleave's first effect is a weapon percentage, not a flat damage amount.
+                if (sSpellMgr->GetSpellInfo(15496))
+                    me->CastSpell(target, 15496, false);
+
+                return;
             case Expedition::Ability::Flamestrike:
             {
                 uint32 groundSpell = me->GetLevel() >= 78 ? 42926 : me->GetLevel() >= 72 ? 42925
@@ -268,8 +274,17 @@ private:
 
                 return;
         }
-        if (spell && sSpellMgr->GetSpellInfo(spell))
-            me->CastCustomSpell(target, spell, &damage, nullptr, nullptr, false);
+        if (SpellInfo const* info = sSpellMgr->GetSpellInfo(spell))
+        {
+            // Frostbolt stores its slow in effect 0 and its damage in effect 1.
+            // Override only direct damage, preserving every auxiliary effect's original units.
+            std::array<int32 const*, MAX_SPELL_EFFECTS> points{};
+            for (uint32 i = 0; i < MAX_SPELL_EFFECTS; ++i)
+                if (info->Effects[i].Effect == SPELL_EFFECT_SCHOOL_DAMAGE)
+                    points[i] = &damage;
+
+            me->CastCustomSpell(target, spell, points[0], points[1], points[2], false);
+        }
     }
 
     SummonList _summons;
@@ -450,7 +465,12 @@ std::vector<CreatureModel> UsableModels(uint32 entry)
     return models;
 }
 
-bool HasUsableGeneratedModel(uint32 entry) { return !UsableModels(entry).empty(); }
+bool HasUsableGeneratedModel(uint32 entry)
+{
+    CreatureTemplate const* prototype = sObjectMgr->GetCreatureTemplate(entry);
+    // Waypoint templates expect their original spawn's path before AI initialization.
+    return prototype && prototype->MovementType != WAYPOINT_MOTION_TYPE && !UsableModels(entry).empty();
+}
 
 bool ChooseGeneratedDisplay(Creature* creature, Session const& session)
 {

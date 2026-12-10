@@ -4,6 +4,7 @@
 #include "Config.h"
 #include "DBCStores.h"
 #include "DMConfig.h"
+#include "DatabaseEnv.h"
 #include "DungeonMasterMgr.h"
 #include "GameTime.h"
 #include "Group.h"
@@ -124,6 +125,35 @@ void ReleaseExpeditionInstance(uint32 instanceId)
 {
     std::lock_guard<std::mutex> guard(ReservationMutex);
     ReservedInstances.erase(instanceId);
+}
+
+void RecoverOrphanedExpeditionBinds(Player* player)
+{
+    if (!player)
+        return;
+
+    // A restart can leave someone outside with a temporary DM binding. The instance
+    // script only sees entrants, so recover these binds explicitly when logging in.
+    QueryResult result = CharacterDatabase.Query(
+        "SELECT i.id, i.map, i.difficulty FROM instance i "
+        "JOIN character_instance ci ON ci.instance = i.id "
+        "WHERE ci.guid = {} AND i.data LIKE 'DMX %'", player->GetGUID().GetCounter());
+    if (!result)
+        return;
+
+    do
+    {
+        Field* fields = result->Fetch();
+        uint32 id = fields[0].Get<uint32>();
+        if (sDungeonMasterMgr->GetSessionByInstance(id))
+            continue;
+
+        uint32 map = fields[1].Get<uint32>();
+        Difficulty difficulty = Difficulty(fields[2].Get<uint8>());
+        auto bind = sInstanceSaveMgr->PlayerGetBoundInstance(player->GetGUID(), map, difficulty);
+        if (bind && bind->save->GetInstanceId() == id)
+            sInstanceSaveMgr->PlayerUnbindInstance(player->GetGUID(), map, difficulty, true, player);
+    } while (result->NextRow());
 }
 
 std::vector<Player*> CollectExpeditionMembers(Player* leader, std::string& failure)

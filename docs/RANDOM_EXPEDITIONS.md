@@ -98,3 +98,9 @@ are retained; the new expedition entry/loot profiles apply to Random Expeditions
 Dungeon Finder cannot be queued while any group member has an active expedition.
 On temporary exit, keep the original group and instance difficulty to use Teleport In.
 Ending a run releases only its own instance binding; other dungeon saves are preserved.
+
+Templates requiring their original waypoint path are excluded from generated actor pools.
+Generated bolt damage overrides are resolved by spell effect type; slow auras and weapon percentages retain native units.
+
+Login also releases orphaned DM bindings for participants who were outside when the server restarted.
+The operator console supports `dm end <runId>`; it grants no completion rewards.

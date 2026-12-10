@@ -6,6 +6,7 @@
 #include "Chat.h"
 #include "Creature.h"
 #include "DMConfig.h"
+#include "DMExpeditionRuntime.h"
 #include "DungeonMasterMgr.h"
 #include "Group.h"
 #include "Player.h"
@@ -17,6 +18,8 @@ class dm_player_script : public PlayerScript
 {
 public:
     dm_player_script() : PlayerScript("dm_player_script") {}
+
+    void OnPlayerLogin(Player* player) override { RecoverOrphanedExpeditionBinds(player); }
 
     bool OnPlayerCanJoinLfg(Player* player, uint8, std::set<uint32>&, std::string const&) override
     {

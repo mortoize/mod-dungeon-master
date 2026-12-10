@@ -7,6 +7,7 @@
 #include "ChatCommand.h"
 #include "Creature.h"
 #include "DMConfig.h"
+#include "DMExpeditionRuntime.h"
 #include "DungeonMasterMgr.h"
 #include "Group.h"
 #include "Map.h"
@@ -38,7 +39,7 @@ public:
             { "reload",        HandleReload,        SEC_ADMINISTRATOR,  Console::Yes },
             { "status",        HandleStatus,        SEC_GAMEMASTER,     Console::Yes },
             { "list",          HandleList,           SEC_GAMEMASTER,     Console::Yes },
-            { "end",           HandleEnd,            SEC_ADMINISTRATOR,  Console::No  },
+            { "end",           HandleEnd,            SEC_ADMINISTRATOR,  Console::Yes  },
             { "clearcooldown", HandleClearCD,        SEC_GAMEMASTER,     Console::No  },
         };
         static ChatCommandTable root = { { "dm", dmTable } };
@@ -128,6 +129,7 @@ public:
     static bool HandleReload(ChatHandler* h)
     {
         sDMConfig->LoadConfig(true);
+        LoadExpeditionSettings();
         h->SendSysMessage("DungeonMaster: Configuration reloaded.");
         return true;
     }
@@ -177,7 +179,7 @@ public:
             Session* s = invoker ? sDungeonMasterMgr->GetSessionByPlayer(invoker->GetGUID()) : nullptr;
 
             // Fall back to selected player's session
-            if (!s)
+            if (!s && h->GetSession())
             {
                 Player* t = h->getSelectedPlayer();
                 s = t ? sDungeonMasterMgr->GetSessionByPlayer(t->GetGUID()) : nullptr;
