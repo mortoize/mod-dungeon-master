@@ -70,7 +70,8 @@ public:
 
     void OnUpdate(uint32 diff) override
     {
-        if (sDMConfig->IsEnabled())
+        if (sDMConfig->IsEnabled() || sDungeonMasterMgr->GetActiveSessionCount() > 0
+            || sRoguelikeMgr->GetActiveRunCount() > 0)
         {
             sDungeonMasterMgr->Update(diff);
             sRoguelikeMgr->Update(diff);

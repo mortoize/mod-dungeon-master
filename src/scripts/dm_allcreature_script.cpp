@@ -26,6 +26,8 @@
 
 #include "ScriptMgr.h"
 #include "Creature.h"
+#include "DMExpeditionRuntime.h"
+#include "TemporarySummon.h"
 #include "Map.h"
 #include "Player.h"
 #include "TemporarySummon.h"
@@ -42,12 +44,12 @@ public:
     // Runs inside Creature::SelectLevel(), before the rolled level is applied.
     void OnBeforeCreatureSelectLevel(CreatureTemplate const* /*cinfo*/, Creature* creature, uint8& level) override
     {
-        if (!creature || !sDMConfig->IsEnabled() || !DungeonMasterMgr::HasOwnedCreatures())
+        if (!creature || !DungeonMasterMgr::HasOwnedCreatures())
             return;
 
         uint8  owned   = 0;
         uint32 ownedHp = 0;
-        if (sDungeonMasterMgr->GetOwnedCreature(creature->GetGUID(), owned, ownedHp) && owned)
+        if (sDungeonMasterMgr->GetOwnedCreature(creature->GetGUID(), creature->GetInstanceId(), owned, ownedHp) && owned)
             level = owned;
     }
 
@@ -69,13 +71,14 @@ public:
         if (creature->IsPet() || creature->IsTotem() || creature->IsGuardian())
             return;
 
-        if (creature->GetCharmerOrOwnerPlayerOrPlayerItself())
+        if ((creature->IsSummon() && creature->ToTempSummon()->GetSummonerGUID().IsPlayer())
+            || creature->GetCharmerOrOwnerPlayerOrPlayerItself())
             return;
 
         // Already owned (the module's own spawn path registers during scaling).
         uint8  owned   = 0;
         uint32 ownedHp = 0;
-        if (sDungeonMasterMgr->GetOwnedCreature(creature->GetGUID(), owned, ownedHp))
+        if (sDungeonMasterMgr->GetOwnedCreature(creature->GetGUID(), creature->GetInstanceId(), owned, ownedHp))
             return;
 
         Session* session = sDungeonMasterMgr->GetSessionByInstance(instanceId);
@@ -91,7 +94,7 @@ public:
     // Re-assert against silent external SetLevel() calls.
     void OnAllCreatureUpdate(Creature* creature, uint32 /*diff*/) override
     {
-        if (!creature || !sDMConfig->IsEnabled() || !DungeonMasterMgr::HasOwnedCreatures())
+        if (!creature || !DungeonMasterMgr::HasOwnedCreatures())
             return;
 
         // Cheap gate: creatures are only ever owned inside instanced dungeons.
@@ -101,22 +104,21 @@ public:
 
         uint8  owned   = 0;
         uint32 ownedHp = 0;
-        if (!sDungeonMasterMgr->GetOwnedCreature(creature->GetGUID(), owned, ownedHp) || !owned)
+        if (!sDungeonMasterMgr->GetOwnedCreature(creature->GetGUID(), creature->GetInstanceId(), owned, ownedHp) || !owned)
             return;
 
-        if (creature->GetLevel() == owned)
-            return;
-
-        creature->SetLevel(owned);
-
-        // SetLevel() alone leaves the creature with whatever max health the
-        // reverting module computed for the template level, so restore that too.
-        if (ownedHp && creature->GetMaxHealth() != ownedHp)
+        if (creature->GetLevel() != owned)
         {
-            uint32 cur = creature->GetHealth();
-            creature->SetMaxHealth(ownedHp);
-            creature->SetHealth(std::min(cur ? cur : ownedHp, ownedHp));
+            creature->SetLevel(owned);
+            // Restore the owned health budget after an external level recalculation.
+            if (ownedHp && creature->GetMaxHealth() != ownedHp)
+            {
+                uint32 cur = creature->GetHealth();
+                creature->SetMaxHealth(ownedHp);
+                creature->SetHealth(std::min(cur ? cur : ownedHp, ownedHp));
+            }
         }
+        ReapplyOwnedVisual(creature);
     }
 
     void OnCreatureRemoveWorld(Creature* creature) override
@@ -124,7 +126,7 @@ public:
         if (!creature || !DungeonMasterMgr::HasOwnedCreatures())
             return;
 
-        sDungeonMasterMgr->ForgetOwnedCreature(creature->GetGUID());
+        sDungeonMasterMgr->ForgetOwnedCreature(creature->GetGUID(), creature->GetInstanceId());
     }
 };
 

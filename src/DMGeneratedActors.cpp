@@ -20,6 +20,7 @@
 #include "ScriptMgr.h"
 #include "ScriptedCreature.h"
 #include "SpellMgr.h"
+#include "TemporarySummon.h"
 #include "World.h"
 
 #include <algorithm>
@@ -75,12 +76,21 @@ public:
     void JustDied(Unit*) override { me->DespawnOrUnsummon(1ms); }
 };
 
+uint64 GeneratedBossSeed(Creature* creature, Session const& session)
+{
+    for (size_t i = 0; i < session.SpawnedCreatures.size(); ++i)
+        if (session.SpawnedCreatures[i].Guid == creature->GetGUID())
+            return session.Seed ^ i;
+
+    return session.Seed ^ session.SpawnedCreatures.size();
+}
+
 class GeneratedBossAI : public ScriptedAI
 {
 public:
     GeneratedBossAI(Creature* creature, Session const& session)
         : ScriptedAI(creature), _summons(creature),
-          _profile(Expedition::GenerateBossProfile(session.Seed ^ session.SpawnedCreatures.size(),
+          _profile(Expedition::GenerateBossProfile(GeneratedBossSeed(creature, session),
               session.RunProfile.Difficulty, session.EffectiveLevel, session.RunProfile.RunMode,
               Clearance(creature, 0, 0, 14) > 10 && ArenaMovementRadius(creature) > 8)),
           _leash(ArenaMovementRadius(creature))
@@ -92,7 +102,6 @@ public:
         scheduler.CancelAll();
         _summons.DespawnAll();
         me->RemoveAllDynObjects();
-        me->RemoveAllAuras();
         _phase = false;
         _moving = true;
         me->SetCombatMovement(true);
@@ -101,6 +110,7 @@ public:
         me->SetPower(POWER_MANA, 100000);
         me->SetWanderDistance(0);
         me->SetDefaultMovementType(IDLE_MOTION_TYPE);
+        me->RemoveAllAuras();
     }
 
     void AttackStart(Unit* target) override
@@ -178,9 +188,18 @@ public:
     void JustSummoned(Creature* summon) override
     {
         _summons.Summon(summon);
+        ObjectGuid guid = summon->GetGUID();
         summon->RemoveAllAuras();
-        summon->SetDisplayId(me->GetDisplayId(), 1.0f);
+        summon = me->GetMap()->GetCreature(guid);
+        if (!summon)
+            return;
+
         summon->SetNativeDisplayId(me->GetDisplayId());
+        summon->SetDisplayId(me->GetDisplayId(), 1.0f);
+        summon = me->GetMap()->GetCreature(guid);
+        if (!summon)
+            return;
+
         summon->SetLevel(me->GetLevel());
         summon->SetFaction(14);
         summon->ReplaceAllNpcFlags(UNIT_NPC_FLAG_NONE);
@@ -359,7 +378,8 @@ public:
     ExpeditionGameObjectScript() : AllGameObjectScript("dm_expedition_gameobject") { }
     GameObjectAI* GetGameObjectAI(GameObject* object) const override
     {
-        return IsExpeditionInstance(object->GetInstanceId()) ? new GameObjectAI(object) : nullptr;
+        return object->GetSpawnId() && IsExpeditionInstance(object->GetInstanceId())
+            ? new GameObjectAI(object) : nullptr;
     }
     bool CanGameObjectGossipHello(Player*, GameObject* object) override
     {
@@ -373,8 +393,26 @@ public:
     ExpeditionCreatureScript() : AllCreatureScript("dm_expedition_creature") { }
     CreatureAI* GetCreatureAI(Creature* creature) const override
     {
+        if (!IsExpeditionInstance(creature->GetInstanceId()))
+            return nullptr;
+
+        if (creature->GetSpawnId())
+            return new PassiveAI(creature);
+
+        uint8 level = 0;
+        uint32 health = 0;
+        if (sDungeonMasterMgr->GetOwnedCreature(creature->GetGUID(), creature->GetInstanceId(), level, health))
+        {
+            if (Session* session = sDungeonMasterMgr->GetSessionByInstance(creature->GetInstanceId()))
+                for (auto const& actor : session->SpawnedCreatures)
+                    if (actor.Guid == creature->GetGUID() && actor.IsBoss)
+                        return CreateGeneratedBossAI(creature, *session);
+
+            return CreateGeneratedTrashAI(creature);
+        }
         if (creature->IsPet() || creature->IsGuardian() || creature->IsTotem()
-            || !IsExpeditionInstance(creature->GetInstanceId()))
+            || creature->GetCharmerOrOwnerPlayerOrPlayerItself()
+            || (creature->IsSummon() && creature->ToTempSummon()->GetSummonerGUID().IsPlayer()))
             return nullptr;
 
         return new PassiveAI(creature);
@@ -423,8 +461,8 @@ bool ChooseGeneratedDisplay(Creature* creature, Session const& session)
     uint32 choice = session.ExpeditionRun ? session.ContentRandom.Next(uint32(models.size()))
         : urand(0, uint32(models.size() - 1));
     auto const& model = models[choice];
-    creature->SetDisplayId(model.CreatureDisplayID, model.DisplayScale);
     creature->SetNativeDisplayId(model.CreatureDisplayID);
+    creature->SetDisplayId(model.CreatureDisplayID, model.DisplayScale);
     return true;
 }
 
@@ -479,15 +517,56 @@ bool FitGeneratedCreature(Creature* creature, bool boss)
         modelHeight = std::max(modelHeight, bounds->second[0] * factor);
         modelWidth = std::max(modelWidth, bounds->second[1] * factor);
     }
+    if (creature->GetDisplayId() != creature->GetNativeDisplayId())
+        desired = std::min(desired, modelHeight);
+
     float scale = Expedition::FitActorScale(creature->GetObjectScale(), modelHeight,
         modelWidth, height, radius * 2, desired);
     if (!scale)
         return false;
 
+    uint8 ownedLevel = 0;
+    uint32 ownedHealth = 0;
+    if (!sDungeonMasterMgr->GetOwnedCreature(creature->GetGUID(), creature->GetInstanceId(), ownedLevel, ownedHealth))
+        sDungeonMasterMgr->RegisterOwnedCreature(creature->GetGUID(), creature->GetLevel(),
+                                                  creature->GetMaxHealth(), creature->GetInstanceId());
+
+    sDungeonMasterMgr->SetOwnedVisual(creature->GetGUID(), creature->GetInstanceId(),
+        {creature->GetDisplayId(), scale, boss ? 3.5f : 2.0f});
     creature->SetObjectScale(scale);
     creature->SetFloatValue(UNIT_FIELD_COMBATREACH,
         std::clamp(creature->GetCombatReach(), 1.0f, boss ? 3.5f : 2.0f));
     return true;
+}
+
+void ReapplyOwnedVisual(Creature* creature)
+{
+    Expedition::VisualScaleLimit limit;
+    if (!sDungeonMasterMgr->GetOwnedVisual(creature->GetGUID(), creature->GetInstanceId(), limit))
+        return;
+
+    if (float scale = limit.Apply(creature->GetDisplayId(), creature->GetObjectScale()); scale > 0)
+    {
+        if (creature->GetObjectScale() != scale)
+            creature->SetObjectScale(scale);
+
+        creature->SetFloatValue(UNIT_FIELD_COMBATREACH,
+            std::clamp(creature->GetCombatReach(), 1.0f, limit.MaximumReach));
+        return;
+    }
+    bool boss = false;
+    if (Session* session = sDungeonMasterMgr->GetSessionByInstance(creature->GetInstanceId()))
+        for (auto const& actor : session->SpawnedCreatures)
+            if (actor.Guid == creature->GetGUID())
+                boss = actor.IsBoss;
+
+    if (!FitGeneratedCreature(creature, boss))
+    {
+        if (creature->GetDisplayId() != creature->GetNativeDisplayId())
+            creature->SetDisplayId(creature->GetNativeDisplayId());
+        else
+            creature->DespawnOrUnsummon();
+    }
 }
 
 CreatureAI* CreateGeneratedBossAI(Creature* creature, Session const& session)

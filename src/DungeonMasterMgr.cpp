@@ -636,6 +636,11 @@ uint8 DungeonMasterMgr::ComputeEffectiveLevel(Player* leader) const
         : leader->GetLevel();
 }
 
+CreatureAI* CreateGeneratedTrashAI(Creature* creature)
+{
+    return new DungeonMasterCreatureAI(creature);
+}
+
 // SESSION LIFECYCLE
 
 Session* DungeonMasterMgr::CreateSession(Player* leader, uint32 difficultyId,
@@ -1269,11 +1274,25 @@ void DungeonMasterMgr::PopulateDungeon(Session* session, InstanceMap* map)
             bossOnlyDmgMult *= sRoguelikeMgr->GetTierDamageMultiplier(session->RoguelikeRunId);
     }
 
-    auto applyLevelAndStats = [&](Creature* c, float extraHpMult, float extraDmgMult, bool isBoss) -> bool
+    auto applyLevelAndStats = [&](Creature*& c, float extraHpMult, float extraDmgMult, bool isBoss) -> bool
     {
+        ObjectGuid actorGuid = c->GetGUID();
         c->RemoveAllAuras();
+        c = map->GetCreature(actorGuid);
+        if (!c)
+            return false;
+
         c->ReplaceAllNpcFlags(UNIT_NPC_FLAG_NONE);
-        if (!ChooseGeneratedDisplay(c, *session) || !FitGeneratedCreature(c, isBoss))
+        if (!ChooseGeneratedDisplay(c, *session))
+        {
+            c->DespawnOrUnsummon();
+            return false;
+        }
+        c = map->GetCreature(actorGuid);
+        if (!c)
+            return false;
+
+        if (!FitGeneratedCreature(c, isBoss))
         {
             c->DespawnOrUnsummon();
             return false;
@@ -1352,6 +1371,15 @@ void DungeonMasterMgr::PopulateDungeon(Session* session, InstanceMap* map)
 
         // --- Clear spell immunities that might come from the template ---
         c->ApplySpellImmune(0, IMMUNITY_SCHOOL, SPELL_SCHOOL_MASK_ALL, false);
+
+        if (isBoss && session->ExpeditionRun)
+        {
+            c->ApplySpellImmune(0, IMMUNITY_EFFECT, SPELL_EFFECT_KNOCK_BACK, true);
+            c->ApplySpellImmune(0, IMMUNITY_EFFECT, SPELL_EFFECT_KNOCK_BACK_DEST, true);
+            c->ApplySpellImmune(0, IMMUNITY_STATE, SPELL_AURA_MOD_CHARM, true);
+            c->ApplySpellImmune(0, IMMUNITY_STATE, SPELL_AURA_MOD_POSSESS, true);
+            c->ApplySpellImmune(0, IMMUNITY_STATE, SPELL_AURA_MOD_POSSESS_PET, true);
+        }
 
         // --- Movement ---
         if (isBoss)
@@ -2970,20 +2998,19 @@ void DungeonMasterMgr::RegisterOwnedCreature(ObjectGuid guid, uint8 level, uint3
 
     std::lock_guard<std::mutex> lock(_ownedMutex);
 
-    OwnedCreature& oc = _ownedCreatures[guid];
+    OwnedCreature& oc = _ownedCreatures[{instanceId, guid}];
     if (oc.Level == 0)
         g_dmOwnedCount.fetch_add(1, std::memory_order_relaxed);
 
     oc.Level      = level;
     oc.MaxHealth  = maxHealth;
-    oc.InstanceId = instanceId;
 }
 
-bool DungeonMasterMgr::GetOwnedCreature(ObjectGuid guid, uint8& level, uint32& maxHealth) const
+bool DungeonMasterMgr::GetOwnedCreature(ObjectGuid guid, uint32 instanceId, uint8& level, uint32& maxHealth) const
 {
     std::lock_guard<std::mutex> lock(_ownedMutex);
 
-    auto it = _ownedCreatures.find(guid);
+    auto it = _ownedCreatures.find({instanceId, guid});
     if (it == _ownedCreatures.end())
         return false;
 
@@ -2992,11 +3019,30 @@ bool DungeonMasterMgr::GetOwnedCreature(ObjectGuid guid, uint8& level, uint32& m
     return true;
 }
 
-void DungeonMasterMgr::ForgetOwnedCreature(ObjectGuid guid)
+void DungeonMasterMgr::SetOwnedVisual(ObjectGuid guid, uint32 instanceId, Expedition::VisualScaleLimit visual)
+{
+    std::lock_guard<std::mutex> guard(_ownedMutex);
+    auto found = _ownedCreatures.find({instanceId, guid});
+    if (found != _ownedCreatures.end())
+        found->second.Visual = visual;
+}
+
+bool DungeonMasterMgr::GetOwnedVisual(ObjectGuid guid, uint32 instanceId, Expedition::VisualScaleLimit& visual) const
+{
+    std::lock_guard<std::mutex> guard(_ownedMutex);
+    auto found = _ownedCreatures.find({instanceId, guid});
+    if (found == _ownedCreatures.end() || !found->second.Visual.DisplayId)
+        return false;
+
+    visual = found->second.Visual;
+    return true;
+}
+
+void DungeonMasterMgr::ForgetOwnedCreature(ObjectGuid guid, uint32 instanceId)
 {
     std::lock_guard<std::mutex> lock(_ownedMutex);
 
-    if (_ownedCreatures.erase(guid))
+    if (_ownedCreatures.erase({instanceId, guid}))
         g_dmOwnedCount.fetch_sub(1, std::memory_order_relaxed);
 }
 
@@ -3009,7 +3055,7 @@ void DungeonMasterMgr::ForgetOwnedCreaturesForInstance(uint32 instanceId)
 
     for (auto it = _ownedCreatures.begin(); it != _ownedCreatures.end(); )
     {
-        if (it->second.InstanceId == instanceId)
+        if (it->first.first == instanceId)
         {
             it = _ownedCreatures.erase(it);
             g_dmOwnedCount.fetch_sub(1, std::memory_order_relaxed);
@@ -3072,6 +3118,7 @@ void DungeonMasterMgr::ScaleSummonedCreature(Creature* creature, Session* sessio
         creature->SetResistance(SpellSchools(school), 0);
 
     RegisterOwnedCreature(creature->GetGUID(), targetLevel, hp, session->InstanceId);
+    FitGeneratedCreature(creature, false);
 }
 
 // Cooldowns

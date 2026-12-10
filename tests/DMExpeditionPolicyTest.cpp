@@ -106,7 +106,7 @@ TEST(DMExpeditionPolicyTest, LootBandsRespectExpansionBoundariesAndModeTierCaps)
     auto raid = DefaultProfile(Mode::Raid25, Tier::Mythic);
     EXPECT_EQ(ResolveLootBand(raid, 80).Minimum, 251);
     EXPECT_EQ(ResolveLootBand(raid, 80).Maximum, 264);
-    EXPECT_EQ(ResolveLootBand(raid, 40).Maximum, 54);
+    EXPECT_EQ(ResolveLootBand(raid, 40).Maximum, 66);
     EXPECT_EQ(ResolveLootBand(raid, 0).Maximum, 0);
 }
 
@@ -243,10 +243,10 @@ TEST(DMExpeditionPolicyTest, VisualBoundsIncludeOffCentreAndHoveringExtents)
 {
     auto box = OriginCenteredExtent({-2, -1, 5, 6, 3, 10});
     EXPECT_FLOAT_EQ(box.Height, 10);
-    EXPECT_FLOAT_EQ(box.Width, 12);
+    EXPECT_NEAR(box.Width, 13.41640786f, 0.00001f);
     auto below = OriginCenteredExtent({-1, -1, -3, 1, 1, 2});
     EXPECT_FLOAT_EQ(below.Height, 5);
-    EXPECT_FLOAT_EQ(below.Width, 2);
+    EXPECT_NEAR(below.Width, 2.82842712f, 0.00001f);
     EXPECT_FLOAT_EQ(OriginCenteredExtent({-1, -1, -5, 1, 1, -1}).Height, 0);
     EXPECT_FLOAT_EQ(OriginCenteredExtent({2, -1, 0, 1, 1, 2}).Height, 0);
     EXPECT_FLOAT_EQ(OriginCenteredExtent({0, 0, 0, 1, 1,
@@ -326,4 +326,31 @@ TEST(DMExpeditionPolicyTest, EveryModeDifficultyHasItsOwnDefaultUnlockAndRewardB
             profile.Enabled = false;
             EXPECT_EQ(EntryFailure(profile, Summarize({{80, 250}})), "This expedition profile is unavailable.");
         }
+}
+
+TEST(DMExpeditionPolicyTest, VisualScaleCapRejectsNativeGrowthAllowsShrinkAndRefitsChangedModels)
+{
+    VisualScaleLimit limit{100, 0.1f, 3.5f};
+    EXPECT_FLOAT_EQ(limit.Apply(100, 1.0f), 0.1f);
+    EXPECT_FLOAT_EQ(limit.Apply(100, 0.05f), 0.05f);
+    EXPECT_FLOAT_EQ(limit.Apply(100, 0.001f), 0.01f);
+    EXPECT_FLOAT_EQ(limit.Apply(101, 1.0f), 0);
+    EXPECT_FLOAT_EQ(limit.Apply(100, std::numeric_limits<float>::quiet_NaN()), 0.1f);
+    EXPECT_FLOAT_EQ(VisualScaleLimit{}.Apply(100, 1.0f), 0);
+}
+
+TEST(DMExpeditionPolicyTest, LevelingRewardsRiseWithDifficultyButCannotReachEndgame)
+{
+    auto normal = DefaultProfile(Mode::Party, Tier::Normal);
+    auto heroic = DefaultProfile(Mode::Party, Tier::Heroic);
+    auto mythic = DefaultProfile(Mode::Raid25, Tier::Mythic);
+    EXPECT_EQ(ResolveLootBand(normal, 40).Maximum, 54);
+    EXPECT_EQ(ResolveLootBand(heroic, 40).Maximum, 57);
+    EXPECT_EQ(ResolveLootBand(mythic, 40).Maximum, 66);
+    for (uint8_t level = 10; level < 80; ++level)
+    {
+        EXPECT_LT(ResolveLootBand(mythic, level).Maximum, 200);
+        EXPECT_LT(ResolveLootBand(normal, level).Maximum, ResolveLootBand(heroic, level).Maximum);
+        EXPECT_LE(ResolveLootBand(heroic, level).Maximum, ResolveLootBand(mythic, level).Maximum);
+    }
 }

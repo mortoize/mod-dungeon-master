@@ -66,7 +66,8 @@ Runs capture their profile and roster at start. Gear changes do not dynamically 
 its loot band. There is no unbounded `current gear + X` reward rule. Better gear retains its gameplay value.
 Reloaded profile settings affect newly created runs.
 
-At level 80, the configured mode/tier band applies. Below 80, level-based bands prevent endgame rewards.
+At level 80, the configured mode/tier band applies. Below 80, level-based bands gain 3 item levels per mode/tier step, capped below endgame bands.
+Required character level is always checked. A reward pool with no eligible gear yields no equipment.
 RequiredLevel checks apply even when widening the candidate search. No suitable gear means gold only.
 Shared boss loot uses the party loot system. Personal completion gear/gold goes to connected human clients
 inside the exact instance; clientless bots do not multiply a human player's personal completion reward.
@@ -93,3 +94,7 @@ Full seed/profile provenance is in the server log rather than new character data
 
 The existing legacy Roguelike party mode remains available separately. Its upstream progression and rewards
 are retained; the new expedition entry/loot profiles apply to Random Expeditions.
+
+Dungeon Finder cannot be queued while any group member has an active expedition.
+On temporary exit, keep the original group and instance difficulty to use Teleport In.
+Ending a run releases only its own instance binding; other dungeon saves are preserved.

@@ -183,7 +183,7 @@ Session* DungeonMasterMgr::CreateExpedition(Player* leader, Expedition::Mode mod
 
     auto profile = GetExpeditionProfile(mode, tier);
     auto snapshot = SnapshotExpeditionMembers(players);
-    if (!Settings.Enabled)
+    if (!Settings.Enabled || !sDMConfig->IsEnabled())
         error = "Random expeditions are disabled.";
     else
         error = Expedition::EntryFailure(profile, snapshot);
@@ -359,6 +359,23 @@ bool DungeonMasterMgr::TeleportExpeditionPlayer(Player* player, bool out, std::s
             error = "You must remain in your expedition's original group to return.";
             return false;
         }
+        bool raid = session->RunProfile.RunMode != Expedition::Mode::Party;
+        Difficulty difficulty = Difficulty(session->NativeDifficulty);
+        if (player->GetMap()->Instanceable() || (group && group->isLFGGroup())
+            || player->GetDifficulty(raid) != difficulty
+            || (group && group->GetDifficulty(raid) != difficulty))
+        {
+            error = "Return from other instances and restore your expedition's instance difficulty first.";
+            return false;
+        }
+        if (group)
+            for (auto const& slot : group->GetMemberSlots())
+                if (!session->HasPlayer(slot.guid))
+                {
+                    error = "Only the expedition's original participants may return with this group.";
+                    return false;
+                }
+
         auto bind = sInstanceSaveMgr->PlayerGetBoundInstance(player->GetGUID(), session->MapId,
                                                             Difficulty(session->NativeDifficulty));
         if (!bind || bind->save->GetInstanceId() != session->InstanceId
@@ -401,9 +418,23 @@ void DungeonMasterMgr::ReleaseExpeditionBinds(Session const& session)
 
         if (player)
         {
-            player->SetDungeonDifficulty(Difficulty(data.OriginalDungeonDifficulty));
-            player->SetRaidDifficulty(Difficulty(data.OriginalRaidDifficulty));
-            if (Group* group = player->GetGroup(); group && group->GetGUID() == session.OriginalGroupGuid)
+            Group* group = player->GetGroup();
+            bool originalGroup = (!group && !session.OriginalGroupGuid)
+                || (group && group->GetGUID() == session.OriginalGroupGuid && !group->isLFGGroup());
+            bool otherInstance = player->GetMap()->Instanceable()
+                && !Expedition::SameInstance(session.MapId, session.InstanceId,
+                    player->GetMapId(), player->GetInstanceId());
+            if (!originalGroup || otherInstance)
+                continue;
+
+            if (player->GetDifficulty(raid) == Difficulty(session.NativeDifficulty))
+            {
+                if (raid)
+                    player->SetRaidDifficulty(Difficulty(data.OriginalRaidDifficulty));
+                else
+                    player->SetDungeonDifficulty(Difficulty(data.OriginalDungeonDifficulty));
+            }
+            if (group && group->GetDifficulty(raid) == Difficulty(session.NativeDifficulty))
             {
                 if (raid)
                     group->SetRaidDifficulty(Difficulty(session.OriginalGroupDifficulty));

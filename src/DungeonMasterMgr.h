@@ -82,7 +82,11 @@ public:
 
     void Update(uint32 diff);
 
-    uint32 GetActiveSessionCount() const { return static_cast<uint32>(_activeSessions.size()); }
+    uint32 GetActiveSessionCount() const
+    {
+        std::lock_guard<std::recursive_mutex> guard(_sessionMutex);
+        return static_cast<uint32>(_activeSessions.size());
+    }
     bool   CanCreateNewSession()   const;
 
     // Env damage scaling
@@ -108,8 +112,10 @@ public:
     // which module caused the drift.
     // -----------------------------------------------------------------------
     void RegisterOwnedCreature(ObjectGuid guid, uint8 level, uint32 maxHealth, uint32 instanceId);
-    bool GetOwnedCreature(ObjectGuid guid, uint8& level, uint32& maxHealth) const;
-    void ForgetOwnedCreature(ObjectGuid guid);
+    bool GetOwnedCreature(ObjectGuid guid, uint32 instanceId, uint8& level, uint32& maxHealth) const;
+    void SetOwnedVisual(ObjectGuid guid, uint32 instanceId, Expedition::VisualScaleLimit visual);
+    bool GetOwnedVisual(ObjectGuid guid, uint32 instanceId, Expedition::VisualScaleLimit& visual) const;
+    void ForgetOwnedCreature(ObjectGuid guid, uint32 instanceId);
     void ForgetOwnedCreaturesForInstance(uint32 instanceId);
     static bool HasOwnedCreatures();
 
@@ -166,9 +172,9 @@ private:
     {
         uint8  Level      = 0;
         uint32 MaxHealth  = 0;
-        uint32 InstanceId = 0;
+        Expedition::VisualScaleLimit Visual;
     };
-    std::unordered_map<ObjectGuid, OwnedCreature> _ownedCreatures;
+    std::map<std::pair<uint32, ObjectGuid>, OwnedCreature> _ownedCreatures;
     mutable std::mutex _ownedMutex;
 
     std::vector<RewardItem> _rewardItems;

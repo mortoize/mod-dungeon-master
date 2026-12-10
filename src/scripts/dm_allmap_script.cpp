@@ -3,13 +3,14 @@
  * Triggers dungeon population when a player enters the instance map.
  */
 
-#include "ScriptMgr.h"
+#include "Chat.h"
+#include "DMConfig.h"
+#include "DungeonMasterMgr.h"
+#include "Log.h"
 #include "Map.h"
 #include "Player.h"
-#include "DungeonMasterMgr.h"
-#include "DMConfig.h"
-#include "Chat.h"
-#include "Log.h"
+#include "ScriptMgr.h"
+
 #include <cstdio>
 
 using namespace DungeonMaster;
@@ -44,7 +45,8 @@ public:
         if (session->State != SessionState::InProgress)
             return;
 
-        if (map->GetId() != session->MapId)
+        if (map->GetId() != session->MapId || (session->ExpeditionRun
+            && map->GetInstanceId() != session->InstanceId))
             return;
 
         // Only populate once — guard against duplicate triggers.

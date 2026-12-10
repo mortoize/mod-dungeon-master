@@ -3,9 +3,11 @@
  * Player death handling: blocks spirit release, checks for wipe.
  */
 
+#include "Chat.h"
 #include "Creature.h"
 #include "DMConfig.h"
 #include "DungeonMasterMgr.h"
+#include "Group.h"
 #include "Player.h"
 #include "ScriptMgr.h"
 
@@ -16,9 +18,31 @@ class dm_player_script : public PlayerScript
 public:
     dm_player_script() : PlayerScript("dm_player_script") {}
 
+    bool OnPlayerCanJoinLfg(Player* player, uint8, std::set<uint32>&, std::string const&) override
+    {
+        if (!player)
+            return true;
+
+        auto hasRun = [](ObjectGuid guid)
+        {
+            Session* session = sDungeonMasterMgr->GetSessionByPlayer(guid);
+            return session && session->ExpeditionRun;
+        };
+        bool blocked = hasRun(player->GetGUID());
+        if (Group* group = player->GetGroup())
+            for (auto const& slot : group->GetMemberSlots())
+                blocked = blocked || hasRun(slot.guid);
+
+        if (blocked)
+            ChatHandler(player->GetSession()).SendSysMessage(
+                "Finish your group's Dungeon Master expedition before joining Dungeon Finder.");
+
+        return !blocked;
+    }
+
     void OnPlayerKilledByCreature(Creature* /*killer*/, Player* player) override
     {
-        if (!sDMConfig->IsEnabled() || !player)
+        if (!player || (!sDMConfig->IsEnabled() && !DungeonMasterMgr::HasOwnedCreatures()))
             return;
 
         Session* session = sDungeonMasterMgr->GetSessionByPlayer(player->GetGUID());

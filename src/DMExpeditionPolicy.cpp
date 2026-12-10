@@ -167,6 +167,8 @@ LootBand ResolveLootBand(Profile const& p, uint8_t level)
 
     uint16_t maximum = level <= 60 ? uint16_t(level * 6 / 5 + 6)
         : level <= 69 ? uint16_t(80 + (level - 60) * 4) : uint16_t(130 + (level - 70) * 6);
+    uint16_t bonus = uint16_t((uint8_t(p.RunMode) + uint8_t(p.Difficulty)) * 3);
+    maximum = std::min<uint16_t>(199, maximum + bonus);
     return {uint16_t(maximum > 25 ? maximum - 25 : 1), maximum};
 }
 
@@ -211,6 +213,14 @@ BossProfile GenerateBossProfile(uint64_t seed, Tier tier, uint8_t level, Mode mo
     return boss;
 }
 
+float VisualScaleLimit::Apply(uint32_t displayId, float requested) const
+{
+    if (!DisplayId || DisplayId != displayId || !std::isfinite(MaximumScale) || MaximumScale < 0.01f)
+        return 0;
+
+    return std::isfinite(requested) ? std::clamp(requested, 0.01f, MaximumScale) : MaximumScale;
+}
+
 ModelExtent OriginCenteredExtent(std::array<float, 6> const& box)
 {
     for (float value : box)
@@ -221,7 +231,8 @@ ModelExtent OriginCenteredExtent(std::array<float, 6> const& box)
         return {};
 
     return {std::max({std::abs(box[2]), box[5], box[5] - box[2]}),
-        2 * std::max({std::abs(box[0]), std::abs(box[1]), std::abs(box[3]), std::abs(box[4])})};
+        2 * std::hypot(std::max(std::abs(box[0]), std::abs(box[3])),
+                       std::max(std::abs(box[1]), std::abs(box[4])))};
 }
 
 float FitActorScale(float scale, float height, float width, float roomHeight, float roomWidth,

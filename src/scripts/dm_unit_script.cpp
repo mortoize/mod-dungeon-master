@@ -6,12 +6,13 @@
  *   - Environmental (non-session): capped at 3% max HP
  */
 
-#include "ScriptMgr.h"
-#include "Player.h"
 #include "Creature.h"
-#include "SpellInfo.h"
-#include "DungeonMasterMgr.h"
 #include "DMConfig.h"
+#include "DMExpeditionRuntime.h"
+#include "DungeonMasterMgr.h"
+#include "Player.h"
+#include "ScriptMgr.h"
+#include "SpellInfo.h"
 
 using namespace DungeonMaster;
 
@@ -22,7 +23,15 @@ class dm_unit_script : public UnitScript
 public:
     dm_unit_script() : UnitScript("dm_unit_script") {}
 
-    void ModifyPeriodicDamageAurasTick(Unit* target, Unit* attacker, uint32& damage, SpellInfo const* /*spellInfo*/) override
+    void OnDisplayIdChange(Unit* unit, uint32) override
+    {
+        if (unit && DungeonMasterMgr::HasOwnedCreatures())
+            if (Creature* creature = unit->ToCreature())
+                ReapplyOwnedVisual(creature);
+    }
+
+    void ModifyPeriodicDamageAurasTick(Unit* target, Unit* attacker, uint32& damage,
+        SpellInfo const* /*spellInfo*/) override
     {
         ScaleDamage(target, attacker, damage);
     }
@@ -42,7 +51,7 @@ public:
 
     void OnUnitDeath(Unit* unit, Unit* killer) override
     {
-        if (!sDMConfig->IsEnabled() || !unit)
+        if (!unit || (!sDMConfig->IsEnabled() && !DungeonMasterMgr::HasOwnedCreatures()))
             return;
 
         Creature* creature = unit->ToCreature();
@@ -64,7 +73,8 @@ public:
         if (!session || !session->IsActive())
             return;
 
-        if (creature->GetMapId() != session->MapId)
+        if (creature->GetMapId() != session->MapId || (session->ExpeditionRun
+            && creature->GetInstanceId() != session->InstanceId))
             return;
 
         sDungeonMasterMgr->HandleCreatureDeath(creature, session);
@@ -85,7 +95,9 @@ private:
 
         ObjectGuid playerGuid = player->GetGUID();
 
-        if (!sDungeonMasterMgr->GetSessionByPlayer(playerGuid))
+        Session* session = sDungeonMasterMgr->GetSessionByPlayer(playerGuid);
+        if (!session || !session->IsActive() || player->GetMapId() != session->MapId
+            || (session->ExpeditionRun && player->GetInstanceId() != session->InstanceId))
             return;
 
         if (attacker)
