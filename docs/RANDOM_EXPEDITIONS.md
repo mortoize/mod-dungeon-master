@@ -104,3 +104,5 @@ Generated bolt damage overrides are resolved by spell effect type; slow auras an
 
 Login also releases orphaned DM bindings for participants who were outside when the server restarted.
 The operator console supports `dm end <runId>`; it grants no completion rewards.
+
+Raid themes are rolled only when the loaded raid catalog contains suitable enemies for that theme.

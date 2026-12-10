@@ -284,13 +284,26 @@ Session* DungeonMasterMgr::CreateExpedition(Player* leader, Expedition::Mode mod
         return nullptr;
     }
     uint32 mapId = maps[rng.Next(uint32(maps.size()))];
-    auto const& themes = sDMConfig->GetThemes();
+    std::vector<Theme const*> themes;
+    for (auto const& theme : sDMConfig->GetThemes())
+    {
+        bool available = !raid;
+        if (raid)
+            for (auto const& pool : _raidTrashPool)
+                if (!pool.second.empty() && (std::find(theme.CreatureTypes.begin(), theme.CreatureTypes.end(),
+                    uint32(-1)) != theme.CreatureTypes.end() || std::find(theme.CreatureTypes.begin(),
+                    theme.CreatureTypes.end(), pool.first) != theme.CreatureTypes.end()))
+                    available = true;
+
+        if (available)
+            themes.push_back(&theme);
+    }
     if (themes.empty() || !CanCreateNewSession())
     {
         error = "The Dungeon Master is not ready to create another expedition.";
         return nullptr;
     }
-    uint32 themeId = themes[rng.Next(uint32(themes.size()))].Id;
+    uint32 themeId = themes[rng.Next(uint32(themes.size()))]->Id;
     auto const& difficulties = sDMConfig->GetDifficulties();
     if (difficulties.empty())
         return nullptr;
