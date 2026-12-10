@@ -125,7 +125,7 @@ public:
 private:
     std::vector<SpawnPoint> GetSpawnPointsForMap(uint32 mapId, uint32 bossCandidates = 0);
     uint32 SelectCreatureForTheme(const Theme* theme, bool isBoss, const Session* session = nullptr);
-    uint32 SelectDungeonBoss(const Theme* theme, Session const* session = nullptr);
+    uint32 SelectDungeonBoss(Theme const* theme, Session const* session = nullptr);
 
     void   GiveGoldReward(Player* player, uint32 amount);
     void   GiveItemReward(Player* player, uint8 rewardLevel, uint8 quality, Session const* session = nullptr);

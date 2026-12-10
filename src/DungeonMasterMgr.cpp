@@ -1288,7 +1288,6 @@ void DungeonMasterMgr::PopulateDungeon(Session* session, InstanceMap* map)
 
         c->SetLevel(targetLevel);
 
-
         // Keep the source classification for the client frame. Generated statistics
         // and the room fit are independent of whether the source is elite or a raid boss.
         uint8 unitClass = c->GetCreatureTemplate()->unit_class;
@@ -1528,7 +1527,7 @@ void DungeonMasterMgr::PopulateDungeon(Session* session, InstanceMap* map)
                         sc.IsElite = true; sc.IsBoss = false; sc.IsRare = true;
                         session->SpawnedCreatures.push_back(sc);
 
-                        for (const auto& pd : session->Players)
+                        for (auto const& pd : session->Players)
                             if (Player* p = ObjectAccessor::FindPlayer(pd.PlayerGuid))
                                 if (p->GetSession())
                                     ChatHandler(p->GetSession()).SendSysMessage(
@@ -1719,7 +1718,7 @@ uint32 DungeonMasterMgr::SelectCreatureForTheme(const Theme* theme, bool isBoss,
         // --- Fallback: promote themed trash to boss (stats will be scaled up) ---
         if (candidates.empty())
         {
-            for (const auto& [type, vec] : trashPool)
+            for (auto const& [type, vec] : trashPool)
             {
                 if (!typeMatch(type)) continue;
                 for (const auto& e : vec)
@@ -1730,7 +1729,7 @@ uint32 DungeonMasterMgr::SelectCreatureForTheme(const Theme* theme, bool isBoss,
     else
     {
         // --- Themed trash ---
-        for (const auto& [type, vec] : trashPool)
+        for (auto const& [type, vec] : trashPool)
         {
             if (!typeMatch(type)) continue;
             for (const auto& e : vec)
@@ -1753,7 +1752,7 @@ uint32 DungeonMasterMgr::SelectCreatureForTheme(const Theme* theme, bool isBoss,
 
         if (candidates.empty())
         {
-            for (const auto& [type, vec] : trashPool)
+            for (auto const& [type, vec] : trashPool)
                 for (const auto& e : vec)
                     candidates.push_back(e.Entry);
         }
@@ -1788,7 +1787,7 @@ uint32 DungeonMasterMgr::SelectCreatureForTheme(const Theme* theme, bool isBoss,
 }
 
 
-uint32 DungeonMasterMgr::SelectDungeonBoss(const Theme* theme, Session const* session)
+uint32 DungeonMasterMgr::SelectDungeonBoss(Theme const* theme, Session const* session)
 {
     if (!theme) return 0;
 
@@ -1810,7 +1809,7 @@ uint32 DungeonMasterMgr::SelectDungeonBoss(const Theme* theme, Session const* se
         && session->RunProfile.RunMode != Expedition::Mode::Party ? _raidBossPool : _dungeonBossPool;
     // Prefer themed dungeon bosses
     std::vector<uint32> candidates;
-    for (const auto& [type, vec] : bossPool)
+    for (auto const& [type, vec] : bossPool)
     {
         if (!typeMatch(type)) continue;
         for (const auto& e : vec)
@@ -1822,7 +1821,7 @@ uint32 DungeonMasterMgr::SelectDungeonBoss(const Theme* theme, Session const* se
     {
         LOG_DEBUG("module", "DungeonMaster: No themed dungeon boss for '{}' — using any dungeon boss.",
             theme->Name);
-        for (const auto& [type, vec] : bossPool)
+        for (auto const& [type, vec] : bossPool)
             for (const auto& e : vec)
                 candidates.push_back(e.Entry);
     }
@@ -3470,7 +3469,6 @@ float DungeonMasterMgr::GetSessionCreatureDamageScale(
     const Session& session = sit->second;
     if (session.ExpeditionRun)
         return 1.0f;
-
 
     // Verify this creature belongs to the session
     bool isBoss = false;

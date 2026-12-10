@@ -140,7 +140,7 @@ public:
             MenuLine(player, "Back", Main);
             Finish(player, creature);
         }
-        else if (action == LegacyRoguelike && sDMConfig->IsRoguelikeEnabled())
+        else if (action == LegacyRoguelike && sDMConfig->IsRoguelikeEnabled() && !GetExpeditionSettings().Enabled)
         {
             auto tiers = sDMConfig->GetDifficultiesForLevel(player->GetLevel());
             auto const& themes = sDMConfig->GetThemes();
@@ -188,7 +188,7 @@ private:
         else
         {
             MenuLine(player, "Begin a Random Expedition", Begin);
-            if (sDMConfig->IsRoguelikeEnabled())
+            if (sDMConfig->IsRoguelikeEnabled() && !GetExpeditionSettings().Enabled)
                 MenuLine(player, "Legacy Roguelike — consecutive party dungeons", LegacyRoguelike);
         }
         MenuLine(player, "How expeditions work", Info);

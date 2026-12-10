@@ -106,3 +106,7 @@ Login also releases orphaned DM bindings for participants who were outside when 
 The operator console supports `dm end <runId>`; it grants no completion rewards.
 
 Raid themes are rolled only when the loaded raid catalog contains suitable enemies for that theme.
+
+When random expeditions are enabled, the NPC exposes the expedition modes and does not apply the
+legacy roguelike's shared Kings spell change. To use the older progression mode instead, disable
+`DungeonMaster.Expedition.Enable`, keep `DungeonMaster.Roguelike.Enable` enabled and restart the server.
