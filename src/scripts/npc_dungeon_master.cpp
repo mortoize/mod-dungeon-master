@@ -69,6 +69,20 @@ public:
     {
         player->PlayerTalkClass->ClearMenus();
         Selection selection = ReadSelection(player);
+        if (action == Note)
+        {
+            // Informational and locked rows preserve the current wizard page.
+            if (selection.Stage == 1)
+                ShowModes(player, creature);
+            else if (selection.Stage == 2)
+                ShowTiers(player, creature);
+            else if (selection.Stage == 3)
+                ShowReview(player, creature);
+            else
+                ShowMain(player, creature);
+
+            return true;
+        }
         if (action == Begin || action == BackModes)
         {
             selection.Stage = 1;
