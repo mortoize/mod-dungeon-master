@@ -59,7 +59,7 @@ public:
                                                                Expedition::Tier(tier), error);
         if (!session)
         {
-            handler->SendErrorMessage(error);
+            handler->SendErrorMessage("{}", error);
             return false;
         }
         handler->PSendSysMessage("Expedition {} started for {}.", session->SessionId, name);
@@ -78,7 +78,7 @@ public:
         bool result = sDungeonMasterMgr->TeleportExpeditionPlayer(ObjectAccessor::FindPlayerByName(name),
                                                                   direction == "out", error);
         if (!result)
-            handler->SendErrorMessage(error);
+            handler->SendErrorMessage("{}", error);
 
         return result;
     }
@@ -115,7 +115,7 @@ public:
         std::string error;
         bool result = sDungeonMasterMgr->TeleportExpeditionPlayer(handler->GetPlayer(), out, error);
         if (!result)
-            handler->SendErrorMessage(error);
+            handler->SendErrorMessage("{}", error);
 
         return result;
     }
@@ -126,7 +126,7 @@ public:
         std::string error;
         bool result = sDungeonMasterMgr->LeaveExpedition(handler->GetPlayer(), error);
         if (!result)
-            handler->SendErrorMessage(error);
+            handler->SendErrorMessage("{}", error);
 
         return result;
     }
