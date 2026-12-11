@@ -520,14 +520,15 @@ void SetGeneratedEncounterState(Creature* creature, uint32 encounter, Expedition
         script->SetEncounterState(encounter, state);
 }
 
-bool ChooseGeneratedDisplay(Creature* creature, Session const& session, uint64 actorSeed)
+bool ChooseGeneratedDisplay(Creature* creature, Session const& session, uint64 actorSeed, uint32 variant)
 {
     auto models = UsableModels(creature->GetEntry());
     if (models.empty())
         return false;
 
     Expedition::RandomStream visual(session.Seed, actorSeed ^ 0x56495355414cULL);
-    uint32 choice = visual.Next(uint32(models.size()));
+    uint32 count = uint32(models.size());
+    uint32 choice = (visual.Next(count) + variant % count) % count;
     auto const& model = models[choice];
     creature->SetNativeDisplayId(model.CreatureDisplayID);
     creature->SetDisplayId(model.CreatureDisplayID, model.DisplayScale);
@@ -573,13 +574,18 @@ void SetGeneratedWeaponDamage(Creature* creature, float minimum, float maximum)
     creature->UpdateDamagePhysical(BASE_ATTACK);
 }
 
-bool FitGeneratedCreature(Creature* creature, bool boss)
+bool FitGeneratedCreature(Creature* creature, bool boss, float minimumMovementRadius, std::string* failure)
 {
     auto display = sCreatureDisplayInfoStore.LookupEntry(creature->GetDisplayId());
     auto model = display ? sCreatureModelDataStore.LookupEntry(display->ModelId) : nullptr;
     if (!model || model->CollisionHeight <= 0 || model->CollisionWidth <= 0
         || !creature->GetMap()->GetMapCollisionData().GetStaticTreeSharedPtr())
+    {
+        if (failure)
+            *failure = "missing usable collision metadata or static map tree";
+
         return false;
+    }
 
     Session* session = sDungeonMasterMgr->GetSessionByInstance(creature->GetInstanceId());
     Expedition::GeometrySettings settings = session ? session->GeometryRules : Expedition::GeometrySettings{};
@@ -590,6 +596,8 @@ bool FitGeneratedCreature(Creature* creature, bool boss)
     settings.LargeBossHeight *= typeScale;
     settings.TrashHeight *= typeScale;
     float arenaRadius = ArenaMovementRadius(creature);
+    float desiredHeight = boss ? (arenaRadius >= 16 ? settings.LargeBossHeight
+        : arenaRadius >= 8 ? settings.MediumBossHeight : settings.NarrowBossHeight) : settings.TrashHeight;
     float currentScale = creature->GetObjectScale();
     float nativeHeight = creature->GetCollisionHeight() / currentScale;
     float nativeWidth = creature->GetCollisionWidth() / currentScale;
@@ -599,47 +607,62 @@ bool FitGeneratedCreature(Creature* creature, bool boss)
         nativeHeight = std::max(nativeHeight, bounds->second[0] * factor);
         nativeWidth = std::max(nativeWidth, bounds->second[1] * factor);
     }
-    std::vector<Expedition::GeometrySample> envelope;
-    float movementRadius = arenaRadius * .55f;
-    for (uint32 sample = 0; sample < 33; ++sample)
+    auto search = Expedition::FindArenaEnvelope(nativeHeight, nativeWidth, currentScale, 1,
+        arenaRadius, boss, arenaRadius * .55f, minimumMovementRadius, [&](float movementRadius)
     {
-        Position point = creature->GetPosition();
-        if (sample)
+        std::vector<Expedition::GeometrySample> envelope;
+        for (uint32 sample = 0; sample < 33; ++sample)
         {
-            float angle = float((sample - 1) % 16) * float(M_PI) / 8;
-            float radius = movementRadius * (sample > 16 ? 1.0f : .5f);
-            point.m_positionX += std::cos(angle) * radius;
-            point.m_positionY += std::sin(angle) * radius;
-        }
-        auto ground = Expedition::ProbeNearbyFloor(point.GetPositionZ(), 2, [&](float origin)
-        {
-            return creature->GetMap()->GetHeight(point.GetPositionX(), point.GetPositionY(), origin);
-        });
-        Expedition::GeometrySample measured;
-        measured.ValidFloor = ground && *ground > INVALID_HEIGHT;
-        if (!measured.ValidFloor)
-        {
-            envelope.push_back(measured);
-            continue;
-        }
-        measured.GroundDelta = *ground - creature->GetPositionZ();
-        point.m_positionZ = *ground;
-        measured.Height = ClearanceFrom(creature, point, 0, 0, 30, .3f);
-        float radius = 30;
-        for (float altitude : {.5f, std::min(measured.Height * .8f, boss ? settings.LargeBossHeight : settings.TrashHeight)})
-            for (uint32 ray = 0; ray < 8; ++ray)
+            Position point = creature->GetPosition();
+            if (sample)
             {
-                float angle = float(ray) * float(M_PI) / 4;
-                radius = std::min(radius, ClearanceFrom(creature, point, std::cos(angle) * 30,
-                    std::sin(angle) * 30, 0, altitude));
+                float angle = float((sample - 1) % 16) * float(M_PI) / 8;
+                float radius = movementRadius * (sample > 16 ? 1.0f : .5f);
+                point.m_positionX += std::cos(angle) * radius;
+                point.m_positionY += std::sin(angle) * radius;
             }
-        measured.Width = radius * 2;
-        envelope.push_back(measured);
-    }
-    auto fit = Expedition::FitArenaModel(nativeHeight, nativeWidth, currentScale, 1,
-        arenaRadius, boss, envelope, settings);
-    if (!fit.Fits() || (boss && fit.FinalHeight < fit.DesiredHeight * .55f))
+            auto ground = Expedition::ProbeNearbyFloor(point.GetPositionZ(), 2, [&](float origin)
+            {
+                return creature->GetMap()->GetHeight(point.GetPositionX(), point.GetPositionY(), origin);
+            });
+            Expedition::GeometrySample measured;
+            measured.ValidFloor = ground && *ground > INVALID_HEIGHT;
+            if (!measured.ValidFloor)
+            {
+                envelope.push_back(measured);
+                return envelope;
+            }
+            measured.GroundDelta = *ground - creature->GetPositionZ();
+            point.m_positionZ = *ground;
+            measured.Height = ClearanceFrom(creature, point, 0, 0, 30, .3f);
+            float radius = 30;
+            for (float altitude : {.5f, std::min(measured.Height * .8f, desiredHeight * .5f),
+                std::min(measured.Height * .8f, desiredHeight)})
+                for (uint32 ray = 0; ray < 8; ++ray)
+                {
+                    float angle = float(ray) * float(M_PI) / 4;
+                    radius = std::min(radius, ClearanceFrom(creature, point, std::cos(angle) * 30,
+                        std::sin(angle) * 30, 0, altitude));
+                }
+            measured.Width = radius * 2;
+            envelope.push_back(measured);
+            auto pointFit = Expedition::FitArenaModel(nativeHeight, nativeWidth, currentScale, 1,
+                arenaRadius, boss, {measured}, settings);
+            if (!pointFit.Fits() || (boss && pointFit.FinalHeight < pointFit.DesiredHeight * .55f))
+                return envelope; // A rejecting witness is enough; every accepted circle still measures all33 points.
+        }
+        return envelope;
+    }, settings);
+    auto const& fit = search.Fit;
+    if (!search.Fits())
+    {
+        if (failure)
+            *failure = Acore::StringFormat("{}; native={}x{} room={} attempts={} finalHeight={} targetHeight={} clearance={}x{}",
+                fit.Reason, nativeHeight, nativeWidth, arenaRadius, search.Attempts, fit.FinalHeight,
+                fit.DesiredHeight, fit.MinimumHeight, fit.MinimumWidth);
+
         return false;
+    }
 
     uint8 level = 0;
     uint32 health = 0;
@@ -648,7 +671,7 @@ bool FitGeneratedCreature(Creature* creature, bool boss)
             creature->GetMaxHealth(), creature->GetInstanceId());
 
     sDungeonMasterMgr->SetOwnedVisual(creature->GetGUID(), creature->GetInstanceId(),
-        {creature->GetDisplayId(), fit.Scale, fit.CombatReach, movementRadius});
+        {creature->GetDisplayId(), fit.Scale, fit.CombatReach, search.MovementRadius});
     creature->SetObjectScale(fit.Scale);
     creature->SetFloatValue(UNIT_FIELD_COMBATREACH, fit.CombatReach);
     return true;

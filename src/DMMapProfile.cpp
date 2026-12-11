@@ -348,4 +348,44 @@ GeometryFit FitArenaModel(float nativeHeight, float nativeWidth, float nativeSca
         std::max(1.5f, settings.MaximumCombatReach));
     return result;
 }
+GeometrySearchResult FindArenaEnvelope(float nativeHeight, float nativeWidth, float nativeScale, float phaseScale,
+    float arenaRadius, bool boss, float maximumMovementRadius, float minimumMovementRadius,
+    std::function<std::vector<GeometrySample>(float)> const& measure, GeometrySettings const& settings)
+{
+    GeometrySearchResult result;
+    result.Fit.Reason = "no verified movement envelope";
+    if (!measure || !std::isfinite(maximumMovementRadius) || !std::isfinite(minimumMovementRadius)
+        || minimumMovementRadius < .5f || maximumMovementRadius < minimumMovementRadius
+        || maximumMovementRadius > arenaRadius)
+        return result;
+
+    std::vector<float> radii;
+    for (float factor : {1.0f, .75f, .5f, .25f, .125f, .0625f})
+    {
+        float radius = std::max(minimumMovementRadius, maximumMovementRadius * factor);
+        if (radii.empty() || radius < radii.back() - .001f)
+            radii.push_back(radius);
+    }
+    if (radii.back() > minimumMovementRadius + .001f)
+        radii.push_back(minimumMovementRadius);
+
+    for (float radius : radii)
+    {
+        ++result.Attempts;
+        result.Fit = FitArenaModel(nativeHeight, nativeWidth, nativeScale, phaseScale,
+            arenaRadius, boss, measure(radius), settings);
+        if (!result.Fit.Fits())
+            continue;
+
+        if (boss && result.Fit.FinalHeight < result.Fit.DesiredHeight * .55f)
+        {
+            result.Fit.Reason = "the measured circle would require an unreadably small guardian";
+            continue;
+        }
+        result.MovementRadius = radius;
+        return result;
+    }
+    return result;
+}
+
 }

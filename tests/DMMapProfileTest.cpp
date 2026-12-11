@@ -270,3 +270,64 @@ TEST(DMMapProfile, LargeRoomsAllowLargeModelsWithoutLettingReachOrLaterPhasesCli
     EXPECT_FALSE(FitArenaModel(4, 3, 1, 1, 22, true, roomy).Fits());
     EXPECT_FALSE(FitArenaModel(4, 3, 1, 1, 22, true, {}).Fits());
 }
+
+TEST(DMMapProfile, BlockedOuterCircleSearchesIndependentInnerEnvelopesWithoutShrinkingTheGuardianAway)
+{
+    std::vector<float> measured;
+    auto fit = FindArenaEnvelope(2.7115885f, 3.3082861f, 1, 1, 6.9048f, true, 3.79764f, .5f,
+        [&](float radius)
+    {
+        measured.push_back(radius);
+        // Sneed's outer circle encounters a crate, although the smaller circle is open.
+        float width = radius > 2.9f ? 1.388265f : 4.0766745f;
+        return std::vector<GeometrySample>(33, {25, width, 0, true});
+    });
+    ASSERT_TRUE(fit.Fits()) << fit.Fit.Reason;
+    ASSERT_EQ(measured.size(), 2u);
+    EXPECT_FLOAT_EQ(fit.MovementRadius, measured.back());
+    EXPECT_NEAR(fit.MovementRadius, 2.84823f, .0001f);
+    EXPECT_NEAR(fit.Fit.FinalHeight, 2.840179f, .0001f);
+    EXPECT_GE(fit.Fit.FinalHeight, fit.Fit.DesiredHeight * .55f);
+    EXPECT_LE(3.3082861f * fit.Fit.Scale, 4.0766745f * .85f);
+    EXPECT_GT(measured.front(), fit.MovementRadius);
+}
+
+TEST(DMMapProfile, EnvelopeSearchKeepsOpenRoomsBroadAndNeverAcceptsUnverifiedInnerFloors)
+{
+    uint32_t calls = 0;
+    auto open = FindArenaEnvelope(4, 3, 1, 1, 22, true, 12.1f, 2.5f, [&](float)
+    {
+        ++calls;
+        return std::vector<GeometrySample>(33, {20, 25, 0, true});
+    });
+    ASSERT_TRUE(open.Fits());
+    EXPECT_EQ(calls, 1u);
+    EXPECT_FLOAT_EQ(open.MovementRadius, 12.1f);
+    EXPECT_FLOAT_EQ(open.Fit.FinalHeight, 12);
+    std::vector<float> rejected;
+    auto closed = FindArenaEnvelope(4, 3, 1, 1, 8, true, 4.4f, .5f, [&](float radius)
+    {
+        rejected.push_back(radius);
+        auto samples = std::vector<GeometrySample>(33, {20, 25, 0, true});
+        samples[17].ValidFloor = false;
+        return samples;
+    });
+    EXPECT_FALSE(closed.Fits());
+    EXPECT_EQ(closed.MovementRadius, 0);
+    ASSERT_FALSE(rejected.empty());
+    EXPECT_LE(rejected.size(), 7u);
+    EXPECT_FLOAT_EQ(rejected.back(), .5f);
+    for (float radius : rejected)
+    {
+        EXPECT_GE(radius, .5f);
+        EXPECT_LE(radius, 4.4f);
+    }
+    calls = 0;
+    auto noMinimum = FindArenaEnvelope(4, 3, 1, 1, 8, true, .4f, .5f, [&](float)
+    {
+        ++calls;
+        return std::vector<GeometrySample>(33, {20, 25, 0, true});
+    });
+    EXPECT_FALSE(noMinimum.Fits());
+    EXPECT_EQ(calls, 0u);
+}

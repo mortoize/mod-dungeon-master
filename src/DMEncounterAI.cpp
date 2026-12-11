@@ -234,7 +234,7 @@ public:
         {
             _nextLeashCheck = now + 1000;
             float leash = std::clamp(_context.RoomRadius, .5f, 60.0f);
-            if (me->GetDistance(me->GetHomePosition()) > leash || !me->IsWithinDistInMap(me->GetVictim(), 65.0f))
+            if (me->GetExactDist2d(me->GetHomePosition().GetPositionX(), me->GetHomePosition().GetPositionY()) > leash || !me->IsWithinDistInMap(me->GetVictim(), 65.0f))
             {
                 EnterEvadeMode();
                 return;

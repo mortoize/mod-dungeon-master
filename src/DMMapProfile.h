@@ -174,5 +174,19 @@ struct GeometryFit
 GeometryFit FitArenaModel(float nativeHeight, float nativeWidth, float nativeScale, float phaseScale,
     float arenaRadius, bool boss, std::vector<GeometrySample> const& movementEnvelope,
     GeometrySettings const& settings = {});
+struct GeometrySearchResult
+{
+    GeometryFit Fit;
+    float MovementRadius = 0;
+    uint32_t Attempts = 0;
+    bool Fits() const { return Fit.Fits() && MovementRadius >= .5f; }
+};
+// Each returned circle must be measured independently; a rejected outer circle
+// never supplies clearance to an accepted smaller circle.
+GeometrySearchResult FindArenaEnvelope(float nativeHeight, float nativeWidth, float nativeScale, float phaseScale,
+    float arenaRadius, bool boss, float maximumMovementRadius, float minimumMovementRadius,
+    std::function<std::vector<GeometrySample>(float)> const& measure,
+    GeometrySettings const& settings = {});
+
 }
 #endif

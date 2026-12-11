@@ -28,6 +28,7 @@
 #include "LootMgr.h"
 #include "Mail.h"
 #include "Map.h"
+#include "ModelIgnoreFlags.h"
 #include "MapMgr.h"
 #include "MotionMaster.h"
 #include "ObjectMgr.h"
@@ -139,7 +140,7 @@ public:
     {
         Expedition::VisualScaleLimit visual;
         if (me->IsInCombat() && sDungeonMasterMgr->GetOwnedVisual(me->GetGUID(), me->GetInstanceId(), visual)
-            && visual.MovementRadius > 0 && me->GetDistance(me->GetHomePosition()) > visual.MovementRadius)
+            && visual.MovementRadius > 0 && me->GetExactDist2d(me->GetHomePosition().GetPositionX(), me->GetHomePosition().GetPositionY()) > visual.MovementRadius)
         {
             EnterEvadeMode(EVADE_REASON_BOUNDARY);
             return;
@@ -828,7 +829,7 @@ Session* DungeonMasterMgr::CreateSession(Player* leader, uint32 difficultyId,
     for (const auto& pd : s.Players)
         _playerToSession[pd.PlayerGuid] = s.SessionId;
 
-    LOG_INFO("module", "DungeonMaster: Session {} — leader {}, party {}, diff {}, level band {}-{}, scale={}",
+    LOG_INFO("module", "DungeonMaster: Session {} — leader {}, party {}, template tier {}, preliminary band {}-{}, scale={}",
         s.SessionId, leader->GetName(), s.Players.size(),
         diff->Name, s.LevelBandMin, s.LevelBandMax, scaleToParty ? "party" : "tier");
 
@@ -910,6 +911,9 @@ bool DungeonMasterMgr::StartDungeon(Session* session, std::string* failure)
     if (session->Encounters.empty())
         return reject("encounters", "The selected route has no valid encounter roster.");
 
+    LOG_INFO("module", "DungeonMaster: preparing session={} run={} map={} mode={} tier={} effectiveLevel={} requiredBosses={}",
+        session->SessionId, session->RunId, session->MapId, Expedition::ModeName(session->RunProfile.RunMode),
+        Expedition::TierName(session->RunProfile.Difficulty), session->EffectiveLevel, session->Encounters.size());
     session->EntrancePos.Relocate(layout->EntranceX, layout->EntranceY, layout->EntranceZ, layout->EntranceO);
     std::string error;
     if (!ReservePrivateInstance(*session, error))
@@ -952,7 +956,7 @@ bool DungeonMasterMgr::StartDungeon(Session* session, std::string* failure)
         {
             if (!SpawnPlannedActor(*session, actor, map) || !actor.GeometryPrepared)
                 return reject("boss-preflight", "A required guardian could not safely fit its arena. Please try another expedition.",
-                    Acore::StringFormat("encounter={} entry={} position={},{},{}", actor.EncounterId, actor.Entry,
+                    Acore::StringFormat("encounter={} entry={} level={} position={},{},{}", actor.EncounterId, actor.Entry, actor.Level,
                         actor.SpawnPosition.GetPositionX(), actor.SpawnPosition.GetPositionY(), actor.SpawnPosition.GetPositionZ()));
 
             ObjectGuid guid = actor.Guid;
@@ -1462,36 +1466,111 @@ bool DungeonMasterMgr::SpawnPlannedActor(Session& session, SpawnedCreature& acto
         creature->SetObjectScale(actor.PreparedVisual.MaximumScale);
         creature->SetFloatValue(UNIT_FIELD_COMBATREACH, actor.PreparedVisual.MaximumReach);
     }
-    for (uint32 attempt = 0; attempt < 8 && !fitted; ++attempt)
+    Position const original = actor.SpawnPosition;
+    std::vector<std::pair<float, float>> offsets{{0, 0}};
+    uint32 directions = actor.IsBoss ? 8 : 4;
+    for (uint32 direction = 0; direction < directions; ++direction)
     {
-        if (attempt >= 4)
+        float angle = float(direction) * float(M_PI) * 2 / float(directions);
+        float distance = actor.IsBoss ? 2.5f : 2.0f;
+        offsets.emplace_back(std::cos(angle) * distance, std::sin(angle) * distance);
+    }
+    if (actor.IsBoss)
+        for (uint32 direction = 0; direction < 4; ++direction)
         {
-            Position alternative = actor.SpawnPosition;
-            float angle = float(attempt - 4) * float(M_PI) / 2;
-            alternative.m_positionX += std::cos(angle) * 2;
-            alternative.m_positionY += std::sin(angle) * 2;
-            auto floor = Expedition::ProbeNearbyFloor(alternative.GetPositionZ(), 2, [&](float origin)
+            float angle = float(direction) * float(M_PI) / 2;
+            offsets.emplace_back(std::cos(angle) * 5, std::sin(angle) * 5);
+        }
+
+    auto sameRoomPosition = [&](float dx, float dy, Position& candidate)
+    {
+        candidate = original;
+        candidate.m_positionX += dx;
+        candidate.m_positionY += dy;
+        map->LoadGrid(candidate.GetPositionX(), candidate.GetPositionY());
+        auto floor = Expedition::ProbeNearbyFloor(original.GetPositionZ(), 2, [&](float origin)
+        {
+            return map->GetHeight(candidate.GetPositionX(), candidate.GetPositionY(), origin);
+        });
+        if (!floor || *floor <= INVALID_HEIGHT)
+            return false;
+
+        candidate.m_positionZ = *floor;
+        if (dx == 0 && dy == 0)
+            return true;
+
+        // Relocations stay on the same connected floor and may not cross walls,
+        // closed native doors or a nearby but vertically separate platform.
+        for (float altitude : {1.0f, 2.0f})
+            if (!map->isInLineOfSight(original.GetPositionX(), original.GetPositionY(), original.GetPositionZ() + altitude,
+                candidate.GetPositionX(), candidate.GetPositionY(), candidate.GetPositionZ() + altitude,
+                creature->GetPhaseMask(), LINEOFSIGHT_ALL_CHECKS, VMAP::ModelIgnoreFlags::Nothing))
+                return false;
+
+        float distance = std::hypot(dx, dy);
+        uint32 steps = uint32(std::ceil(distance / .75f));
+        float previousFloor = original.GetPositionZ();
+        for (uint32 step = 1; step <= steps; ++step)
+        {
+            float progress = float(step) / float(steps);
+            float x = original.GetPositionX() + dx * progress;
+            float y = original.GetPositionY() + dy * progress;
+            auto ground = Expedition::ProbeNearbyFloor(original.GetPositionZ(), 2, [&](float origin)
             {
-                return map->GetHeight(alternative.GetPositionX(), alternative.GetPositionY(), origin);
+                return map->GetHeight(x, y, origin);
             });
-            if (!floor || *floor <= INVALID_HEIGHT)
+            if (!ground || *ground <= INVALID_HEIGHT || std::abs(*ground - previousFloor) > .75f)
+                return false;
+
+            previousFloor = *ground;
+        }
+        return true;
+    };
+    std::string fitFailure;
+    // Prefer a usable same-room fighting circle before accepting a stationary
+    // tight-room guardian. Detection/engagement ranges are never reduced here.
+    for (float minimumRadius : {2.5f, .5f})
+    {
+        if (fitted)
+            break;
+        if (!actor.IsBoss && minimumRadius > .5f)
+            continue;
+
+        for (auto const& [dx, dy] : offsets)
+        {
+            if (fitted)
+                break;
+
+            Position candidate;
+            if (!sameRoomPosition(dx, dy, candidate))
                 continue;
 
-            alternative.m_positionZ = *floor;
-            creature->NearTeleportTo(alternative.GetPositionX(), alternative.GetPositionY(),
-                alternative.GetPositionZ(), alternative.GetOrientation());
+            creature->NearTeleportTo(candidate.GetPositionX(), candidate.GetPositionY(),
+                candidate.GetPositionZ(), candidate.GetOrientation());
             creature = map->GetCreature(guid);
             if (!creature)
                 return false;
+
+            creature->SetLevel(actor.Level);
+            std::set<uint32> triedDisplays;
+            uint64 visualSeed = actor.IsBoss ? (uint64(actor.EncounterId) << 32) ^ 0x424f535356495355ULL
+                : uint64(actor.Identity.Actor) << 32;
+            for (uint32 variant = 0; variant < 4 && !fitted; ++variant)
+            {
+                if (!ChooseGeneratedDisplay(creature, session, visualSeed, variant)
+                    || !triedDisplays.insert(creature->GetDisplayId()).second)
+                    break;
+
+                fitted = FitGeneratedCreature(creature, actor.IsBoss, minimumRadius, &fitFailure);
+            }
         }
-        // Try deterministic alternate models before reducing a large creature to an unusable silhouette.
-        uint64 visualSeed = actor.IsBoss ? (uint64(actor.EncounterId) << 32) ^ 0x424f535356495355ULL
-            : uint64(actor.Identity.Actor) << 32;
-        fitted = ChooseGeneratedDisplay(creature, session, visualSeed ^ attempt)
-            && FitGeneratedCreature(creature, actor.IsBoss);
     }
     if (!fitted)
     {
+        if (actor.IsBoss)
+            LOG_ERROR("module", "DungeonMaster: geometry rejected run={} encounter={} entry={} level={} display={}: {}",
+                session.RunId, actor.EncounterId, actor.Entry, actor.Level, creature->GetDisplayId(), fitFailure);
+
         creature->DespawnOrUnsummon();
         actor.Guid.Clear();
         return false;
@@ -1503,6 +1582,12 @@ bool DungeonMasterMgr::SpawnPlannedActor(Session& session, SpawnedCreature& acto
         creature->DespawnOrUnsummon();
         return false;
     }
+    if (actor.IsBoss && session.State == SessionState::Preparing)
+        LOG_INFO("module", "DungeonMaster: guardian prepared run={} encounter={} entry={} level={} display={} position={},{},{} scale={} movementRadius={}",
+            session.RunId, actor.EncounterId, actor.Entry, actor.Level, creature->GetDisplayId(),
+            actor.SpawnPosition.GetPositionX(), actor.SpawnPosition.GetPositionY(), actor.SpawnPosition.GetPositionZ(),
+            actor.PreparedVisual.MaximumScale, actor.PreparedVisual.MovementRadius);
+
     creature->SetHomePosition(actor.SpawnPosition);
     creature->SetLevel(actor.Level);
     SetGeneratedVitalStats(creature, actor.MaximumHealth, actor.Armor);
