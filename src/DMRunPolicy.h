@@ -10,6 +10,7 @@
 #include <map>
 #include <set>
 #include <string>
+#include <utility>
 
 namespace DungeonMaster::Expedition
 {
@@ -41,6 +42,10 @@ bool KeepsRunPresent(ParticipantPresence const& participant, uint32_t map, uint3
 bool CanAdvanceFloor(bool complete, bool confirmed, uint32_t pendingEvents);
 float SpellTemplateAdjustment(bool generatedBudget, uint8_t targetLevel, uint8_t templateLevel,
     float targetBaseDamage, float templateBaseDamage, float soloMultiplier);
+
+// Source appearances come from the complete researched dungeon/raid roster,
+// independently of which destination maps are currently enabled.
+std::vector<std::pair<uint32_t, uint32_t>> BossSourceRoster();
 
 struct ActorBaseStats
 {

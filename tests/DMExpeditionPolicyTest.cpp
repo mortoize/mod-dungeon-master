@@ -1,4 +1,5 @@
 #include "DMExpeditionPolicy.h"
+#include "DMMapProfile.h"
 
 #include <cmath>
 #include <gtest/gtest.h>
@@ -378,4 +379,26 @@ TEST(DMExpeditionPolicyTest, RoundedAnchorFindsNearbyCollisionFloorWithoutAccept
     EXPECT_FALSE(ProbeNearbyFloor(std::numeric_limits<float>::quiet_NaN(), 5, downwardRay));
     EXPECT_FALSE(ProbeNearbyFloor(10, 0, downwardRay));
     EXPECT_FALSE(ProbeNearbyFloor(10, 2, {}));
+}
+
+TEST(DMExpeditionPolicyTest, RenderedBodyIgnoresInflatedTemplateHitboxAndRestoresScaledOwnedBounds)
+{
+    auto visual = OriginCenteredExtent({-1.070695f, -.868184f, -.010933f, .987776f, .858508f, 2.248724f});
+    auto body = ModelExtentFromMetadata(1.653f, .5903f, 1.2f, visual);
+    EXPECT_NEAR(body.Height, 2.7115885f, .00001f);
+    EXPECT_NEAR(body.Width, 3.3082861f, .00001f);
+    auto measure = [](float) { return std::vector<GeometrySample>(33, {30, 3.755f, 0, true}); };
+    auto proper = FindArenaEnvelope(body.Height, body.Width, 1, 1, 1.131f, true, .5f, .5f, measure);
+    ASSERT_TRUE(proper.Fits()) << proper.Fit.Reason;
+    EXPECT_GT(proper.Fit.FinalHeight, 2.2f);
+    auto gameplayHitbox = FindArenaEnvelope(body.Height, 4.86f, 1, 1, 1.131f, true, .5f, .5f, measure);
+    EXPECT_FALSE(gameplayHitbox.Fits()); // Exact actual pre-fix failure: a DB radius masqueraded as model width.
+    VisualScaleLimit limit{2026, proper.Fit.Scale, proper.Fit.CombatReach, proper.MovementRadius,
+        body.Width * proper.Fit.Scale * .5f};
+    EXPECT_NEAR(limit.BoundingRadius(2026, proper.Fit.Scale), body.Width * proper.Fit.Scale * .5f, .00001f);
+    EXPECT_NEAR(limit.BoundingRadius(2026, proper.Fit.Scale * .5f), limit.MaximumBoundingRadius * .5f, .00001f);
+    EXPECT_FLOAT_EQ(limit.BoundingRadius(2026, 100), limit.MaximumBoundingRadius);
+    EXPECT_FLOAT_EQ(limit.BoundingRadius(999, proper.Fit.Scale), 0);
+    EXPECT_EQ(ModelExtentFromMetadata(0, .5f, 1, {}).Height, 0);
+    EXPECT_EQ(ModelExtentFromMetadata(1, .5f, std::numeric_limits<float>::infinity(), {}).Width, 0);
 }

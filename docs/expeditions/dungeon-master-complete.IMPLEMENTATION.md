@@ -4,10 +4,10 @@ Scope: `mortoize/mod-dungeon-master`, `feature/random-expeditions`, with the nec
 No production Monster changes or upstream PR are included. This inventory records all R01–R40 individually.
 “Implemented” describes source behavior; it does not replace the canonical runtime/client acceptance matrix.
 
-Pure module policy run: **61/61 passed** (25 expedition +16 run +7 encounter +11 map +2 environment tests), with
+Pure module policy run: **63/63 passed** (26 expedition +17 run +7 encounter +11 map +2 environment tests), with
 `clang++ --coverage -std=c++20 -Wall -Wextra -Werror` and installed GoogleTest. The selected binary includes both
 DMGroundAnchor regressions. It excludes two existing core-dependent DMBossSpawnQueryTest cases; the full core
-unit_tests inventory therefore contains63 DM cases. Full image builds, CTest, database and isolated server checks
+unit_tests inventory therefore contains65 DM cases. Full image builds, CTest, database and isolated server checks
 are coordinated in the parent work log; final full-suite checks are pending.
 
 | ID | Implemented behavior | Source | Evidence / remaining acceptance |

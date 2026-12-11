@@ -487,6 +487,7 @@ void NormalizeGeneratedCombatActor(Creature* creature)
         return;
 
     creature->SetUseAssignedLevelForTarget(true);
+    creature->Dismount();
     creature->SetCanFly(false);
     creature->SetDisableGravity(false);
     creature->SetFaction(14);
@@ -599,14 +600,14 @@ bool FitGeneratedCreature(Creature* creature, bool boss, float minimumMovementRa
     float desiredHeight = boss ? (arenaRadius >= 16 ? settings.LargeBossHeight
         : arenaRadius >= 8 ? settings.MediumBossHeight : settings.NarrowBossHeight) : settings.TrashHeight;
     float currentScale = creature->GetObjectScale();
-    float nativeHeight = creature->GetCollisionHeight() / currentScale;
-    float nativeWidth = creature->GetCollisionWidth() / currentScale;
+    Expedition::ModelExtent visualExtent;
     if (auto bounds = VisualBounds.find(display->ModelId); bounds != VisualBounds.end())
-    {
-        float factor = model->Scale * display->scale;
-        nativeHeight = std::max(nativeHeight, bounds->second[0] * factor);
-        nativeWidth = std::max(nativeWidth, bounds->second[1] * factor);
-    }
+        visualExtent = {bounds->second[0], bounds->second[1]};
+
+    auto extent = Expedition::ModelExtentFromMetadata(model->CollisionHeight, model->CollisionWidth,
+        model->Scale * display->scale, visualExtent);
+    float nativeHeight = extent.Height;
+    float nativeWidth = extent.Width;
     auto search = Expedition::FindArenaEnvelope(nativeHeight, nativeWidth, currentScale, 1,
         arenaRadius, boss, arenaRadius * .55f, minimumMovementRadius, [&](float movementRadius)
     {
@@ -671,8 +672,9 @@ bool FitGeneratedCreature(Creature* creature, bool boss, float minimumMovementRa
             creature->GetMaxHealth(), creature->GetInstanceId());
 
     sDungeonMasterMgr->SetOwnedVisual(creature->GetGUID(), creature->GetInstanceId(),
-        {creature->GetDisplayId(), fit.Scale, fit.CombatReach, search.MovementRadius});
+        {creature->GetDisplayId(), fit.Scale, fit.CombatReach, search.MovementRadius, nativeWidth * fit.Scale * .5f});
     creature->SetObjectScale(fit.Scale);
+    creature->SetFloatValue(UNIT_FIELD_BOUNDINGRADIUS, nativeWidth * fit.Scale * .5f);
     creature->SetFloatValue(UNIT_FIELD_COMBATREACH, fit.CombatReach);
     return true;
 }
@@ -687,6 +689,9 @@ void ReapplyOwnedVisual(Creature* creature)
     {
         if (creature->GetObjectScale() != scale)
             creature->SetObjectScale(scale);
+
+        if (float radius = limit.BoundingRadius(creature->GetDisplayId(), scale); radius > 0)
+            creature->SetFloatValue(UNIT_FIELD_BOUNDINGRADIUS, radius);
 
         creature->SetFloatValue(UNIT_FIELD_COMBATREACH,
             std::clamp(creature->GetCombatReach(), 1.0f, limit.MaximumReach));

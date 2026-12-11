@@ -2,6 +2,7 @@
 #include "DMRunPolicy.h"
 #include "DMMapProfile.h"
 #include <gtest/gtest.h>
+#include <algorithm>
 #include <limits>
 
 using namespace DungeonMaster::Expedition;
@@ -243,4 +244,22 @@ TEST(DMRunPolicy, ActorBudgetPreservesLevelFallbackAndRejectsNonFiniteTemplateDa
     EXPECT_FALSE(BuildActorBudget(80, warrior, 1, 1, -1).Valid);
     warrior.Damage = std::numeric_limits<float>::quiet_NaN();
     EXPECT_FALSE(BuildActorBudget(80, warrior, 1, 1).Valid);
+}
+
+TEST(DMRunPolicy, SourceBossRosterIncludesEventAndResearchOnlyRaidSourcesWithoutDestinationRestrictions)
+{
+    auto roster = BossSourceRoster();
+    EXPECT_GT(roster.size(), 200u);
+    std::set<std::pair<uint32_t, uint32_t>> unique(roster.begin(), roster.end());
+    EXPECT_EQ(unique.size(), roster.size());
+    for (auto source : {std::pair{36u, 639u}, std::pair{36u, 643u}, std::pair{533u, 15990u},
+        std::pair{631u, 36597u}, std::pair{658u, 36658u}})
+        EXPECT_NE(std::find(roster.begin(), roster.end(), source), roster.end());
+
+    for (auto const& profile : MapProfiles())
+        if (profile.Status == MapSupport::Excluded)
+            EXPECT_FALSE(std::any_of(roster.begin(), roster.end(), [&](auto const& source)
+            {
+                return source.first == profile.MapId;
+            }));
 }

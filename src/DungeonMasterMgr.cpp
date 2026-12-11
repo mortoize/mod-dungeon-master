@@ -403,97 +403,58 @@ void DungeonMasterMgr::LoadDungeonBossPool()
     _raidBossPool.clear();
     _raidTrashPool.clear();
 
-    // Build comma-separated list of all dungeon map IDs
-    const auto& dungeons = sDMConfig->GetDungeons();
-    if (dungeons.empty())
+    std::set<uint32> dungeonEntries;
+    std::set<uint32> raidEntries;
+    std::set<uint32> raidMaps;
+    for (auto const& [mapId, entry] : Expedition::BossSourceRoster())
     {
-        LOG_WARN("module", "DungeonMaster: No dungeons configured — dungeon boss pool empty.");
-        return;
-    }
+        auto sourceMap = sMapStore.LookupEntry(mapId);
+        if (!sourceMap || !sourceMap->IsDungeon())
+            continue;
+        if (sourceMap->IsRaid())
+            raidMaps.insert(mapId);
 
-    std::string mapList;
-    for (size_t i = 0; i < dungeons.size(); ++i)
-    {
-        if (i > 0) mapList += ",";
-        mapList += std::to_string(dungeons[i].MapId);
-    }
-
-    // Query for scripted elite creatures that spawn in dungeon maps.
-    char query[2048];
-    snprintf(query, sizeof(query),
-        "SELECT DISTINCT ct.entry, ct.name, ct.type, ct.minlevel, ct.maxlevel, c.map "
-        "FROM creature_template ct "
-        "JOIN creature c ON c.id = ct.entry "
-        "LEFT JOIN creature_template_movement ctm ON ct.entry = ctm.CreatureId "
-        "WHERE c.map IN (%s) "
-        "AND ((ct.`rank` IN (1,2) AND c.map NOT IN (249,409,533)) "
-        "OR (ct.`rank`=3 AND c.map IN (249,409,533))) "
-        "AND ct.ScriptName != '' "
-        "AND ct.type > 0 AND ct.type <= 10 "
-        "AND ct.minlevel > 0 "
-        "AND ct.VehicleId = 0 "
-        "AND (ctm.Ground IS NULL OR ctm.Ground != 0) "  // no water-only creatures
-        "AND (ct.unit_flags & 2) = 0 "       // not NON_ATTACKABLE
-        "AND ct.name NOT LIKE '%%Trigger%%' "
-        "AND ct.name NOT LIKE '%%Invisible%%' "
-        "AND ct.name NOT LIKE '%%Dummy%%' "
-        "AND ct.name NOT LIKE '%%Visual%%' "
-        "AND ct.name NOT LIKE '%%Server%%' "
-        "ORDER BY ct.type, ct.minlevel",
-        mapList.c_str());
-
-    QueryResult result = WorldDatabase.Query(query);
-
-    if (!result)
-    {
-        LOG_WARN("module", "DungeonMaster: Dungeon boss pool query returned no results.");
-        return;
-    }
-
-    uint32 count = 0;
-    do
-    {
-        Field* f = result->Fetch();
-        CreaturePoolEntry e;
-        e.Entry    = f[0].Get<uint32>();
-        // f[1] = name (for logging only)
-        e.Type     = f[2].Get<uint32>();
-        e.MinLevel = f[3].Get<uint8>();
-        e.MaxLevel = f[4].Get<uint8>();
-
-        if (!HasUsableGeneratedModel(e.Entry))
+        auto prototype = sObjectMgr->GetCreatureTemplate(entry);
+        if (!prototype || !prototype->minlevel || !HasUsableGeneratedModel(entry))
             continue;
 
-        uint32 sourceMap = f[5].Get<uint32>();
-        if (sourceMap == 249 || sourceMap == 409 || sourceMap == 533)
-            _raidBossPool[e.Type].push_back(e);
-        else
-            _dungeonBossPool[e.Type].push_back(e);
-        ++count;
+        auto& seen = sourceMap->IsRaid() ? raidEntries : dungeonEntries;
+        if (!seen.insert(entry).second)
+            continue;
 
-        LOG_DEBUG("module", "DungeonMaster: Dungeon boss: {} (entry {}, type {}, level {}-{})",
-            f[1].Get<std::string>(), e.Entry, e.Type, e.MinLevel, e.MaxLevel);
-    } while (result->NextRow());
-
-    if (QueryResult trash = WorldDatabase.Query(
-        "SELECT DISTINCT ct.entry,ct.type,ct.minlevel,ct.maxlevel FROM creature_template ct "
-        "JOIN creature c ON c.id=ct.entry WHERE c.map IN (249,409,533) AND ct.rank IN (0,1) "
-        "AND ct.type BETWEEN 1 AND 9 AND ct.type<>8 AND ct.npcflag=0 AND ct.VehicleId=0 "
-        "AND (ct.flags_extra&128)=0 AND (ct.unit_flags&33554434)=0 "
-        "AND ct.name NOT LIKE '%Trigger%' AND ct.name NOT LIKE '%Dummy%' "
-        "AND ct.name NOT LIKE '%Invisible%' ORDER BY ct.entry"))
-    {
-        do
-        {
-            Field* field = trash->Fetch();
-            CreaturePoolEntry entry{field[0].Get<uint32>(), field[1].Get<uint32>(),
-                field[2].Get<uint8>(), field[3].Get<uint8>()};
-            if (HasUsableGeneratedModel(entry.Entry))
-                _raidTrashPool[entry.Type].push_back(entry);
-        } while (trash->NextRow());
+        CreaturePoolEntry creature{entry, prototype->type, prototype->minlevel, prototype->maxlevel};
+        auto& pool = sourceMap->IsRaid() ? _raidBossPool : _dungeonBossPool;
+        pool[creature.Type].push_back(creature);
     }
 
-    LOG_INFO("module", "DungeonMaster: Loaded {} real dungeon bosses into boss pool.", count);
+    std::string raidMapList;
+    for (uint32 mapId : raidMaps)
+    {
+        if (!raidMapList.empty())
+            raidMapList += ',';
+        raidMapList += std::to_string(mapId);
+    }
+    if (!raidMapList.empty())
+        if (QueryResult trash = WorldDatabase.Query(
+            "SELECT DISTINCT ct.entry,ct.type,ct.minlevel,ct.maxlevel FROM creature_template ct "
+            "JOIN creature c ON c.id=ct.entry WHERE c.map IN ({}) AND ct.rank IN (0,1) "
+            "AND ct.type BETWEEN 1 AND 9 AND ct.type<>8 AND ct.npcflag=0 AND ct.VehicleId=0 "
+            "AND (ct.flags_extra&128)=0 AND (ct.unit_flags&33554434)=0 "
+            "AND ct.name NOT LIKE '%Trigger%' AND ct.name NOT LIKE '%Dummy%' "
+            "AND ct.name NOT LIKE '%Invisible%' ORDER BY ct.entry", raidMapList))
+        {
+            do
+            {
+                Field* field = trash->Fetch();
+                CreaturePoolEntry entry{field[0].Get<uint32>(), field[1].Get<uint32>(),
+                    field[2].Get<uint8>(), field[3].Get<uint8>()};
+                if (HasUsableGeneratedModel(entry.Entry))
+                    _raidTrashPool[entry.Type].push_back(entry);
+            } while (trash->NextRow());
+        }
+
+    LOG_INFO("module", "DungeonMaster: source catalog loaded dungeonBosses={} raidBosses={} raidMaps={} destinationWhitelistDoesNotFilterSources=1",
+        dungeonEntries.size(), raidEntries.size(), raidMaps.size());
 
     static const char* typeNames[] = {
         "None", "Beast", "Dragonkin", "Demon", "Elemental",
@@ -700,6 +661,9 @@ Session* DungeonMasterMgr::CreateSession(Player* leader, uint32 difficultyId,
                                           bool scaleToParty, DifficultyTier const* difficultySnapshot,
                                           Theme const* themeSnapshot, Expedition::RunRules const* rulesSnapshot)
 {
+    if (!RewardServiceReady())
+        return nullptr;
+
     DifficultyTier const* diff = difficultySnapshot ? difficultySnapshot : sDMConfig->GetDifficulty(difficultyId);
     Theme const* theme = themeSnapshot ? themeSnapshot : sDMConfig->GetTheme(themeId);
     const DungeonInfo*    dg    = sDMConfig->GetDungeon(mapId);
@@ -885,6 +849,8 @@ bool DungeonMasterMgr::StartDungeon(Session* session, std::string* failure)
         return reject("session", "The expedition session is no longer available.");
     if (!session->Rules.Valid)
         return reject("rules", "The expedition's configuration is unavailable.");
+    if (!RewardServiceReady())
+        return reject("reward-service", "Persistent challenge rewards are unavailable. Please try again later.");
 
     std::string phaseFailure = Expedition::ValidateEncounterSettings(session->EncounterRules);
     if (!phaseFailure.empty())
@@ -1554,6 +1520,8 @@ bool DungeonMasterMgr::TrySpawnPlannedActor(Session& session, SpawnedCreature& a
         creature->SetDisplayId(actor.PreparedVisual.DisplayId);
         creature->SetObjectScale(actor.PreparedVisual.MaximumScale);
         creature->SetFloatValue(UNIT_FIELD_COMBATREACH, actor.PreparedVisual.MaximumReach);
+        if (float radius = actor.PreparedVisual.BoundingRadius(creature->GetDisplayId(), creature->GetObjectScale()); radius > 0)
+            creature->SetFloatValue(UNIT_FIELD_BOUNDINGRADIUS, radius);
     }
     Position const original = actor.SpawnPosition;
     std::vector<std::pair<float, float>> offsets{{0, 0}};
@@ -2989,6 +2957,39 @@ static std::atomic<uint32> g_dmOwnedCount{0};
 bool DungeonMasterMgr::HasOwnedCreatures()
 {
     return g_dmOwnedCount.load(std::memory_order_relaxed) != 0;
+}
+
+bool DungeonMasterMgr::RegisterEnvironmentCreature(Creature* creature, uint64 runId)
+{
+    if (!creature || !creature->GetGUID() || !creature->GetLevel() || !runId
+        || !IsExpeditionInstance(creature->GetInstanceId()))
+        return false;
+
+    std::lock_guard<std::recursive_mutex> sessionLock(_sessionMutex);
+    Session* session = GetSessionByInstance(creature->GetInstanceId());
+    if (!session || session->RunId != runId || !Expedition::SameInstance(session->MapId, session->InstanceId,
+        creature->GetMapId(), creature->GetInstanceId()))
+        return false;
+
+    std::lock_guard<std::mutex> ownedLock(_ownedMutex);
+    auto key = std::make_pair(creature->GetInstanceId(), creature->GetGUID());
+    auto found = _ownedCreatures.find(key);
+    if (found != _ownedCreatures.end() && (found->second.Identity.Run != runId
+        || found->second.Identity.Role != Expedition::ActorRole::Environment))
+        return false;
+
+    auto& owned = _ownedCreatures[key];
+    if (!owned.Level)
+    {
+        g_dmOwnedCount.fetch_add(1, std::memory_order_relaxed);
+        _instanceCreatureGuids[session->InstanceId].push_back(creature->GetGUID());
+    }
+    owned.Identity = {runId, session->MapId, session->InstanceId, uint32(creature->GetGUID().GetCounter()),
+        0, Expedition::ActorRole::Environment};
+    owned.Level = creature->GetLevel();
+    owned.MaxHealth = creature->GetMaxHealth();
+    owned.Visual = {}; // Environmental helpers never enter model or combat-stat normalization.
+    return true;
 }
 
 void DungeonMasterMgr::RegisterOwnedCreature(ObjectGuid guid, uint8 level, uint32 maxHealth, uint32 instanceId)

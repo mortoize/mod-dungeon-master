@@ -221,6 +221,28 @@ float VisualScaleLimit::Apply(uint32_t displayId, float requested) const
     return std::isfinite(requested) ? std::clamp(requested, 0.01f, MaximumScale) : MaximumScale;
 }
 
+float VisualScaleLimit::BoundingRadius(uint32_t displayId, float scale) const
+{
+    float applied = Apply(displayId, scale);
+    if (!applied || !std::isfinite(MaximumBoundingRadius) || MaximumBoundingRadius <= 0)
+        return 0;
+
+    return MaximumBoundingRadius * applied / MaximumScale;
+}
+
+ModelExtent ModelExtentFromMetadata(float collisionHeight, float collisionHalfWidth, float factor, ModelExtent visual)
+{
+    for (float value : {collisionHeight, collisionHalfWidth, factor})
+        if (!std::isfinite(value) || value <= 0)
+            return {};
+    if (!std::isfinite(visual.Height) || !std::isfinite(visual.Width) || visual.Height < 0 || visual.Width < 0)
+        return {};
+
+    ModelExtent result{std::max(collisionHeight, visual.Height) * factor,
+        std::max(collisionHalfWidth * 2, visual.Width) * factor};
+    return std::isfinite(result.Height) && std::isfinite(result.Width) ? result : ModelExtent{};
+}
+
 ModelExtent OriginCenteredExtent(std::array<float, 6> const& box)
 {
     for (float value : box)

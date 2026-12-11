@@ -118,6 +118,7 @@ public:
     // which module caused the drift.
     // -----------------------------------------------------------------------
     void RegisterOwnedCreature(ObjectGuid guid, uint8 level, uint32 maxHealth, uint32 instanceId);
+    bool RegisterEnvironmentCreature(Creature* creature, uint64 runId);
     bool GetOwnedIdentity(ObjectGuid guid, uint32 instanceId, Expedition::ActorIdentity& identity) const;
     bool GetOwnedCreature(ObjectGuid guid, uint32 instanceId, uint8& level, uint32& maxHealth) const;
     void SetOwnedVisual(ObjectGuid guid, uint32 instanceId, Expedition::VisualScaleLimit visual);

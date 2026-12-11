@@ -105,6 +105,8 @@ struct VisualScaleLimit
     float MaximumScale = 0;
     float MaximumReach = 2;
     float MovementRadius = 0;
+    float MaximumBoundingRadius = 0;
+    float BoundingRadius(uint32_t displayId, float scale) const;
     float Apply(uint32_t displayId, float requested) const;
 };
 
@@ -114,6 +116,7 @@ struct ModelExtent
     float Width = 0;
 };
 ModelExtent OriginCenteredExtent(std::array<float, 6> const& box);
+ModelExtent ModelExtentFromMetadata(float collisionHeight, float collisionHalfWidth, float factor, ModelExtent visual);
 
 // Return zero when metadata is unusable or the model cannot fit at a usable scale.
 float FitActorScale(float currentScale, float currentHeight, float currentWidth,

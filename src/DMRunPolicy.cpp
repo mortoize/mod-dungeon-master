@@ -1,5 +1,6 @@
 /* mod-dungeon-master — Run ownership and reward policy, AGPL v3 */
 #include "DMRunPolicy.h"
+#include "DMMapProfile.h"
 
 #include <algorithm>
 #include <cmath>
@@ -7,6 +8,19 @@
 
 namespace DungeonMaster::Expedition
 {
+std::vector<std::pair<uint32_t, uint32_t>> BossSourceRoster()
+{
+    std::set<std::pair<uint32_t, uint32_t>> sources;
+    for (auto const& profile : MapProfiles())
+        if (profile.Status != MapSupport::Excluded)
+            for (auto const& layout : profile.Layouts)
+                for (auto const& encounter : layout.Encounters)
+                    if (encounter.NativeEntry)
+                        sources.emplace(profile.MapId, encounter.NativeEntry);
+
+    return {sources.begin(), sources.end()};
+}
+
 ActorBudget BuildActorBudget(uint8_t level, ActorBaseStats const& base, float healthFactor,
     float damageFactor, float armorFactor)
 {
