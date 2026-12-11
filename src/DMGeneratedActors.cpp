@@ -244,16 +244,25 @@ public:
                 position.m_positionY += float(i / 3);
                 if (Creature* actor = instance->SummonCreature(result.WaveEntry, position))
                 {
-                    NormalizeGeneratedCombatActor(actor);
-                    if (!sDungeonMasterMgr->ScaleSummonedCreature(actor, session, (uint64(result.EventId) << 32) | i))
+                    ObjectGuid guid = actor->GetGUID();
+                    if (!sDungeonMasterMgr->ScaleSummonedCreature(actor, session, (uint64(result.EventId) << 32) | i)
+                        || !(actor = instance->GetCreature(guid)) || !actor->IsInWorld() || !actor->IsAlive())
                     {
                         _environment->ResetEvent(result.EventId);
                         session->State = SessionState::Failed;
                         session->EndTime = GameTime::GetGameTime().count();
                         break;
                     }
-                    _eventActors[actor->GetGUID()] = result.EventId;
+                    _eventActors[guid] = result.EventId;
                     actor->AIM_Initialize(CreateGeneratedTrashAI(actor));
+                    actor = instance->GetCreature(guid);
+                    if (!actor || !actor->IsInWorld() || !actor->IsAlive() || !actor->AI())
+                    {
+                        _environment->ResetEvent(result.EventId);
+                        session->State = SessionState::Failed;
+                        session->EndTime = GameTime::GetGameTime().count();
+                        break;
+                    }
                     actor->AI()->AttackStart(player);
                 }
                 else
@@ -403,7 +412,6 @@ private:
             }
             ObjectGuid guid = creature->GetGUID();
             _eventActors[guid] = event;
-            NormalizeGeneratedCombatActor(creature);
             if (!sDungeonMasterMgr->ScaleSummonedCreature(creature, session, (uint64(event) << 32) | _eventActors.size()))
             {
                 session->State = SessionState::Failed;
@@ -411,12 +419,21 @@ private:
                 return;
             }
             creature = instance->GetCreature(guid);
-            if (creature)
+            if (!creature || !creature->IsInWorld() || !creature->IsAlive())
             {
-                creature->AIM_Initialize(CreateGeneratedTrashAI(creature));
-                if (Creature* actor = instance->GetCreature(guid))
-                    actor->AI()->AttackStart(player);
+                session->State = SessionState::Failed;
+                session->EndTime = GameTime::GetGameTime().count();
+                return;
             }
+            creature->AIM_Initialize(CreateGeneratedTrashAI(creature));
+            creature = instance->GetCreature(guid);
+            if (!creature || !creature->IsInWorld() || !creature->IsAlive() || !creature->AI())
+            {
+                session->State = SessionState::Failed;
+                session->EndTime = GameTime::GetGameTime().count();
+                return;
+            }
+            creature->AI()->AttackStart(player);
         }
         ChatHandler(player->GetSession()).SendSysMessage("The gong's challengers emerge. Defeat the entire wave before sounding it again.");
     }
@@ -605,13 +622,25 @@ bool HasUsableGeneratedModel(uint32 entry)
     return Expedition::CombatActorRejection(facts).empty();
 }
 
-void NormalizeGeneratedCombatActor(Creature* creature)
+Creature* NormalizeGeneratedCombatActor(Creature* creature)
 {
     if (!creature)
-        return;
+        return nullptr;
 
+    if (creature->IsMounted())
+    {
+        ObjectGuid guid = creature->GetGUID();
+        uint32 mapId = creature->GetMapId();
+        uint32 instanceId = creature->GetInstanceId();
+        // Dismount removes auras and can run scripts that remove the actor.
+        // No creature pointer from before that callback may escape to a caller.
+        creature->Dismount();
+        Map* map = sMapMgr->FindMap(mapId, instanceId);
+        creature = map ? map->GetCreature(guid) : nullptr;
+        if (!creature || !creature->IsInWorld() || !creature->IsAlive() || creature->IsMounted())
+            return nullptr;
+    }
     creature->SetUseAssignedLevelForTarget(true);
-    creature->Dismount();
     creature->SetCanFly(false);
     creature->SetDisableGravity(false);
     creature->SetFaction(14);
@@ -621,6 +650,7 @@ void NormalizeGeneratedCombatActor(Creature* creature)
         | UNIT_FLAG_IMMUNE_TO_NPC | UNIT_FLAG_PACIFIED | UNIT_FLAG_STUNNED | UNIT_FLAG_FLEEING);
     creature->SetImmuneToPC(false);
     creature->SetImmuneToNPC(false);
+    return creature;
 }
 
 bool CanActivateGeneratedEncounter(Map* map, uint32 encounterId)
