@@ -868,18 +868,38 @@ Session* DungeonMasterMgr::GetSessionByPlayer(ObjectGuid guid)
 
 // StartDungeon / TeleportPartyIn / TeleportPartyOut
 
-bool DungeonMasterMgr::StartDungeon(Session* session)
+bool DungeonMasterMgr::StartDungeon(Session* session, std::string* failure)
 {
-    if (!session || !session->Rules.Valid || !Expedition::ValidateEncounterSettings(session->EncounterRules).empty()
-        || session->MechanicCatalog.empty())
+    auto reject = [&](char const* step, std::string const& message, std::string const& details = "")
+    {
+        if (failure)
+            *failure = message;
+
+        LOG_ERROR("module", "DungeonMaster: preparation rejected session={} run={} step={} map={} instance={}: {} {}",
+            session ? session->SessionId : 0, session ? session->RunId : 0, step,
+            session ? session->MapId : 0, session ? session->InstanceId : 0, message, details);
         return false;
+    };
+    if (!session)
+        return reject("session", "The expedition session is no longer available.");
+    if (!session->Rules.Valid)
+        return reject("rules", "The expedition's configuration is unavailable.");
+
+    std::string phaseFailure = Expedition::ValidateEncounterSettings(session->EncounterRules);
+    if (!phaseFailure.empty())
+        return reject("phases", "The expedition's encounter rules are unavailable.", phaseFailure);
+    if (session->MechanicCatalog.empty())
+        return reject("mechanics", "No validated boss ability package is available.");
 
     auto profile = Expedition::FindMapProfile(session->MapId);
     auto layout = profile ? (session->LayoutId ? Expedition::FindMapLayout(*profile, session->LayoutId)
         : Expedition::ChooseMapLayout(*profile, session->Seed)) : nullptr;
-    if (!profile || profile->Status != Expedition::MapSupport::Adapted || !layout
-        || !Expedition::ValidateMapLayout(*profile, *layout).empty() || layout->EntranceSource.empty())
-        return false;
+    if (!profile || profile->Status != Expedition::MapSupport::Adapted || !layout)
+        return reject("layout", "The selected location has no supported connected route.");
+
+    std::string mapFailure = Expedition::ValidateMapLayout(*profile, *layout);
+    if (!mapFailure.empty() || layout->EntranceSource.empty())
+        return reject("route", "The selected route could not be validated.", mapFailure);
 
     if (session->Encounters.empty())
     {
@@ -888,41 +908,47 @@ bool DungeonMasterMgr::StartDungeon(Session* session)
         session->LayoutId = layout->Id;
     }
     if (session->Encounters.empty())
-        return false;
+        return reject("encounters", "The selected route has no valid encounter roster.");
 
     session->EntrancePos.Relocate(layout->EntranceX, layout->EntranceY, layout->EntranceZ, layout->EntranceO);
     std::string error;
     if (!ReservePrivateInstance(*session, error))
-    {
-        LOG_ERROR("module", "DungeonMaster: private reservation failed for session {}: {}", session->SessionId, error);
-        return false;
-    }
-    // Build the exact reserved map without moving any player. Native AI is already
-    // intercepted because reservation precedes map/grid construction.
+        return reject("reservation", error);
+
+    // The reserved marker intercepts native AI before any private-map grid loads.
     Player* owner = ObjectAccessor::FindPlayer(session->LeaderGuid);
     Map* created = owner ? sMapMgr->CreateMap(session->MapId, owner) : nullptr;
     InstanceMap* map = created ? created->ToInstanceMap() : nullptr;
     if (!map || !Expedition::SameInstance(session->MapId, session->InstanceId,
         map->GetId(), map->GetInstanceId()))
-        return false;
+        return reject("private-map", "The private instance could not be prepared.",
+            Acore::StringFormat("createdMap={} createdInstance={} ownerPresent={}",
+                created ? created->GetId() : 0, created ? created->GetInstanceId() : 0, owner ? 1 : 0));
 
     map->LoadGrid(session->EntrancePos.GetPositionX(), session->EntrancePos.GetPositionY());
     float entranceFloor = map->GetHeight(session->EntrancePos);
     if (!std::isfinite(entranceFloor) || entranceFloor <= INVALID_HEIGHT
         || std::abs(entranceFloor - session->EntrancePos.GetPositionZ()) > 5)
-        return false;
+        return reject("entrance-floor", "The entrance has no verified safe floor.",
+            Acore::StringFormat("position={},{},{} floor={} collisionTree={}",
+                session->EntrancePos.GetPositionX(), session->EntrancePos.GetPositionY(),
+                session->EntrancePos.GetPositionZ(), entranceFloor,
+                map->GetMapCollisionData().GetStaticTreeSharedPtr() ? 1 : 0));
 
     PopulateDungeon(session, map);
     if (session->State == SessionState::Failed || session->TotalBosses != session->Encounters.size())
-        return false;
+        return reject("population", "The complete encounter roster could not be prepared.",
+            Acore::StringFormat("planned={} required={} actors={}", session->TotalBosses,
+                session->Encounters.size(), session->SpawnedCreatures.size()));
 
-    // Required arenas are proved one at a time, never an unbounded simultaneous
-    // population. Frozen fit metadata is reused when the staged actor activates.
+    // Prove required arenas individually, then reuse the frozen geometry at activation.
     for (auto& actor : session->SpawnedCreatures)
         if (actor.IsBoss)
         {
             if (!SpawnPlannedActor(*session, actor, map) || !actor.GeometryPrepared)
-                return false;
+                return reject("boss-preflight", "A required guardian could not safely fit its arena. Please try another expedition.",
+                    Acore::StringFormat("encounter={} entry={} position={},{},{}", actor.EncounterId, actor.Entry,
+                        actor.SpawnPosition.GetPositionX(), actor.SpawnPosition.GetPositionY(), actor.SpawnPosition.GetPositionZ()));
 
             ObjectGuid guid = actor.Guid;
             actor.Life = Expedition::ActorLife::Unloaded;

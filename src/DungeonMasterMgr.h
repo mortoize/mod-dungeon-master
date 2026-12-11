@@ -52,7 +52,7 @@ public:
     void ReleaseExpeditionBinds(Session const& session);
 
     // Session ops
-    bool StartDungeon(Session* session);
+    bool StartDungeon(Session* session, std::string* failure = nullptr);
     bool ReservePrivateInstance(Session& session, std::string& error);
     bool TeleportPartyIn(Session* session);
     void TeleportPartyOut(Session* session);

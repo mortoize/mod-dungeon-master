@@ -489,7 +489,12 @@ Session* DungeonMasterMgr::CreateExpedition(Player* leader, Expedition::Mode mod
     }
     session->ContentRandom = Expedition::RandomStream(seed, 0x434f4e54454e54ULL);
     session->LootRandom = Expedition::RandomStream(seed, 0x4c4f4f54ULL);
-    if (!StartDungeon(session) || !TeleportPartyIn(session))
+    if (!StartDungeon(session, &error))
+    {
+        EndSession(session->SessionId, false);
+        return nullptr;
+    }
+    if (!TeleportPartyIn(session))
     {
         error = "An expedition teleport failed. Your group has been returned safely.";
         EndSession(session->SessionId, false);
