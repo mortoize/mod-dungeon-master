@@ -18,6 +18,7 @@
 #include "MapCollisionData.h"
 #include "MapMgr.h"
 #include "MotionMaster.h"
+#include "ObjectAccessor.h"
 #include "ObjectMgr.h"
 #include "PassiveAI.h"
 #include "Player.h"
@@ -237,16 +238,37 @@ public:
             return true;
         }
         if (session && result.WaveEntry && result.WaveSize)
+        {
+            uint32 sessionId = session->SessionId;
+            uint64 runId = session->RunId;
+            if (!ResolveWaveSession(sessionId, runId))
+                return true;
+            ObjectGuid playerGuid = player->GetGUID();
+            Position origin = object->GetPosition();
             for (uint32 i = 0; i < result.WaveSize; ++i)
             {
-                Position position = object->GetPosition();
+                Position position = origin;
                 position.m_positionX += 3 + float(i % 3);
                 position.m_positionY += float(i / 3);
-                if (Creature* actor = instance->SummonCreature(result.WaveEntry, position))
+                Creature* actor = instance->SummonCreature(result.WaveEntry, position);
+                ObjectGuid guid = actor ? actor->GetGUID() : ObjectGuid::Empty;
+                session = ResolveWaveSession(sessionId, runId);
+                if (!session)
                 {
-                    ObjectGuid guid = actor->GetGUID();
-                    if (!sDungeonMasterMgr->ScaleSummonedCreature(actor, session, (uint64(result.EventId) << 32) | i)
-                        || !(actor = instance->GetCreature(guid)) || !actor->IsInWorld() || !actor->IsAlive())
+                    DiscardWaveActor(guid, runId);
+                    return true;
+                }
+                if (actor)
+                {
+                    bool scaled = sDungeonMasterMgr->ScaleSummonedCreature(actor, session, (uint64(result.EventId) << 32) | i);
+                    session = ResolveWaveSession(sessionId, runId);
+                    actor = instance->GetCreature(guid);
+                    if (!session)
+                    {
+                        DiscardWaveActor(guid, runId);
+                        return true;
+                    }
+                    if (!scaled || !actor || !actor->IsInWorld() || !actor->IsAlive())
                     {
                         _environment->ResetEvent(result.EventId);
                         session->State = SessionState::Failed;
@@ -255,7 +277,13 @@ public:
                     }
                     _eventActors[guid] = result.EventId;
                     actor->AIM_Initialize(CreateGeneratedTrashAI(actor));
+                    session = ResolveWaveSession(sessionId, runId);
                     actor = instance->GetCreature(guid);
+                    if (!session)
+                    {
+                        DiscardWaveActor(guid, runId);
+                        return true;
+                    }
                     if (!actor || !actor->IsInWorld() || !actor->IsAlive() || !actor->AI())
                     {
                         _environment->ResetEvent(result.EventId);
@@ -263,7 +291,15 @@ public:
                         session->EndTime = GameTime::GetGameTime().count();
                         break;
                     }
-                    actor->AI()->AttackStart(player);
+                    player = ObjectAccessor::GetPlayer(instance, playerGuid);
+                    if (player)
+                        actor->AI()->AttackStart(player);
+                    session = ResolveWaveSession(sessionId, runId);
+                    if (!session)
+                    {
+                        DiscardWaveActor(guid, runId);
+                        return true;
+                    }
                 }
                 else
                 {
@@ -273,6 +309,7 @@ public:
                     break;
                 }
             }
+        }
         RefreshGates();
         return true;
     }
@@ -398,21 +435,39 @@ private:
             _gong.Reset();
             return;
         }
+        uint32 sessionId = session->SessionId;
+        uint64 runId = session->RunId;
+        if (!ResolveWaveSession(sessionId, runId))
+            return;
+        ObjectGuid playerGuid = player->GetGUID();
         uint32 event = 595668 + _gong.Wave();
         gong->SetGameObjectFlag(GO_FLAG_NOT_SELECTABLE);
         for (auto const& spawn : Expedition::RazorfenGongWave(_gong.Wave()))
         {
             Position point(spawn.X, spawn.Y, spawn.Z, spawn.O);
             Creature* creature = HasUsableGeneratedModel(spawn.Entry) ? instance->SummonCreature(spawn.Entry, point) : nullptr;
+            ObjectGuid guid = creature ? creature->GetGUID() : ObjectGuid::Empty;
+            session = ResolveWaveSession(sessionId, runId);
+            if (!session)
+            {
+                DiscardWaveActor(guid, runId);
+                return;
+            }
             if (!creature)
             {
                 session->State = SessionState::Failed;
                 session->EndTime = GameTime::GetGameTime().count();
                 return;
             }
-            ObjectGuid guid = creature->GetGUID();
             _eventActors[guid] = event;
-            if (!sDungeonMasterMgr->ScaleSummonedCreature(creature, session, (uint64(event) << 32) | _eventActors.size()))
+            bool scaled = sDungeonMasterMgr->ScaleSummonedCreature(creature, session, (uint64(event) << 32) | _eventActors.size());
+            session = ResolveWaveSession(sessionId, runId);
+            if (!session)
+            {
+                DiscardWaveActor(guid, runId);
+                return;
+            }
+            if (!scaled)
             {
                 session->State = SessionState::Failed;
                 session->EndTime = GameTime::GetGameTime().count();
@@ -426,16 +481,60 @@ private:
                 return;
             }
             creature->AIM_Initialize(CreateGeneratedTrashAI(creature));
+            session = ResolveWaveSession(sessionId, runId);
             creature = instance->GetCreature(guid);
+            if (!session)
+            {
+                DiscardWaveActor(guid, runId);
+                return;
+            }
             if (!creature || !creature->IsInWorld() || !creature->IsAlive() || !creature->AI())
             {
                 session->State = SessionState::Failed;
                 session->EndTime = GameTime::GetGameTime().count();
                 return;
             }
-            creature->AI()->AttackStart(player);
+            player = ObjectAccessor::GetPlayer(instance, playerGuid);
+            if (player)
+                creature->AI()->AttackStart(player);
+            session = ResolveWaveSession(sessionId, runId);
+            if (!session)
+            {
+                DiscardWaveActor(guid, runId);
+                return;
+            }
         }
+        player = ObjectAccessor::GetPlayer(instance, playerGuid);
+        if (!player)
+            return;
         ChatHandler(player->GetSession()).SendSysMessage("The gong's challengers emerge. Defeat the entire wave before sounding it again.");
+    }
+    Session* ResolveWaveSession(uint32 sessionId, uint64 runId) const
+    {
+        Session* session = sDungeonMasterMgr->GetSession(sessionId);
+        return session && session->RunId == runId && session->IsActive() && !session->EndAfterRewards
+            && !session->EndAfterLoot && Expedition::SameInstance(session->MapId, session->InstanceId,
+            instance->GetId(), instance->GetInstanceId()) ? session : nullptr;
+    }
+    void DiscardWaveActor(ObjectGuid guid, uint64 runId)
+    {
+        if (!guid)
+            return;
+
+        Creature* actor = instance->GetCreature(guid);
+        if (!actor || !actor->IsSummon())
+            return;
+
+        Expedition::ActorIdentity identity;
+        if (sDungeonMasterMgr->GetOwnedIdentity(guid, instance->GetInstanceId(), identity)
+            && !Expedition::Owns(identity, runId, instance->GetId(), instance->GetInstanceId()))
+            return;
+
+        // The GUID was captured from this wave's own summon. An actor already
+        // claimed by a different run must never be removed during old-run cleanup.
+        _eventActors.erase(guid);
+        actor->SetLootRewardDisabled(true);
+        actor->DespawnOrUnsummon(1ms);
     }
     void RefreshGates()
     {
