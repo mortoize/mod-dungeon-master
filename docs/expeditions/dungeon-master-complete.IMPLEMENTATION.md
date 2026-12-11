@@ -4,9 +4,11 @@ Scope: `mortoize/mod-dungeon-master`, `feature/random-expeditions`, with the nec
 No production Monster changes or upstream PR are included. This inventory records all R01–R40 individually.
 “Implemented” describes source behavior; it does not replace the canonical runtime/client acceptance matrix.
 
-Pure module policy run: **53/53 passed** (24 expedition +13 run +7 encounter +9 map tests), with
+Pure module policy run: **54/54 passed** (24 expedition +13 run +7 encounter +9 map +1 environment tests), with
 `clang++ --coverage -std=c++20 -Wall -Wextra -Werror` and installed GoogleTest. Full image builds,
-CTest, database and isolated server checks are coordinated in the parent work log; final checks are pending.
+The selected policy binary includes DMGroundAnchor's one prison-device test. It excludes two existing core-dependent
+DMBossSpawnQueryTest cases; the full core unit_tests inventory therefore contains56 DM cases. CTest, database and
+isolated server checks are coordinated in the parent work log; final full-suite checks are pending.
 
 | ID | Implemented behavior | Source | Evidence / remaining acceptance |
 |---|---|---|---|
@@ -24,7 +26,7 @@ CTest, database and isolated server checks are coordinated in the parent work lo
 | R12 | One authoritative InstanceScript encounter state read by environment director; real death advances once. | SetGeneratedEncounterState, HandleCreatureDeath | Pure graph/event tests pass; duplicate death/reset server checks pending. |
 | R13 | Source-native full rosters, including Deadmines7/MC10/Naxx15; no 1/2/3 mode cap. | DMMapProfileData, PopulateDungeon | Source/data tests pass; three complete-map server traversals pending. |
 | R14 | Native roster default, validated optional min/max connected prefixes; Naxx keeps canonical15. | SelectEncounterAnchors, StartDungeon | Static graph/count plus required boss geometry are rejected before teleport; trash remains staged. |
-| R15 | All77 maps researched:46 Adapted,28 SourceProfiled,3 Excluded; per-layout status and reasons. | DMMapProfileEvidence.json, support matrix | Adapted means implemented, not runtime-certified. Research-only complex layouts remain fail-closed. |
+| R15 | All77 maps researched:38 Adapted,36 SourceProfiled,3 Excluded; per-layout status and reasons. | DMMapProfileEvidence.json, support matrix | Adapted means implemented, not runtime-certified. Research-only complex layouts remain fail-closed. |
 | R16 | Explicit event-arena anchors; Scarlet Monastery four layouts and Dire Maul separate wings. | DMMapProfileData, MapLayout | Pure entrance/layout tests pass; Dire Maul West remains researched-only. |
 | R17 | Seeded1–3 total phases, unique decreasing HP thresholds, configured window/gap, monotonic advancement. | GenerateEncounterPlan, PhaseState | Seven encounter policy tests pass; forced1/2/3 server combat pending. |
 | R18 | Different loadouts/target styles, grace/action spacing and burst-safe transitions without HP lock. | PhasedEncounterAI | Pure timing tests pass; burst/cast/evade runtime matrix pending. |
@@ -54,7 +56,7 @@ CTest, database and isolated server checks are coordinated in the parent work lo
 The complete source-backed map matrix and mechanic/native-binding audit are adjacent documents.
 No boss-add mechanic is currently approved: helper-dependent summon candidates remain adapter-required;
 the current public hazard helper is a passive visual, while environmental event waves are separate actors.
-The 46 adapted map profiles are eligible for per-run proof, not claims of complete client traversal.
+The 38 adapted map profiles are eligible for per-run proof, not claims of complete client traversal.
 
 Unfinished combat is safe-aborted on restart; checkpoint combat resume is a future policy. Required geometry
 failures abort rather than silently dropping a boss. The private map is created without player movement;

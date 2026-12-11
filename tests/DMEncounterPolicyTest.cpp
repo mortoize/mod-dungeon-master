@@ -163,6 +163,14 @@ TEST(DMEncounterPolicy, ControlNeverCombinesWithMovementAndDependencyRootsStayEx
     EXPECT_FALSE(MechanicsCompatible(GetMechanic(Mechanic::IceNova), GetMechanic(Mechanic::RainOfFire)));
     EXPECT_FALSE(MechanicsCompatible(GetMechanic(Mechanic::FrostNova), GetMechanic(Mechanic::FlameBreath)));
     EXPECT_TRUE(MechanicsCompatible(GetMechanic(Mechanic::IceNova), GetMechanic(Mechanic::Frostbolt)));
+    EncounterContext arena;
+    arena.Level = 80;
+    arena.Participants = 5;
+    arena.AvailableMechanics = {Mechanic::RainOfFire};
+    arena.RoomRadius = 8;
+    EXPECT_FALSE(MechanicAllowed(GetMechanic(Mechanic::RainOfFire), arena));
+    arena.RoomRadius = 9;
+    EXPECT_TRUE(MechanicAllowed(GetMechanic(Mechanic::RainOfFire), arena));
     EncounterContext solo;
     for (Mechanic mechanic : {Mechanic::FrostBlast, Mechanic::WailingSouls, Mechanic::DarkMatter, Mechanic::SharedSuffering})
         EXPECT_FALSE(MechanicAllowed(GetMechanic(mechanic), solo));

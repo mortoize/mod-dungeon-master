@@ -114,8 +114,8 @@ std::vector<MapProfile> BuildMapProfiles()
         MapProfile profile;
         profile.MapId = 43;
         profile.Name = "Wailing Caverns";
-        profile.Status = MapSupport::Adapted;
-        profile.Reason = "Source-backed ground arenas and reviewed door/device adapter. Every generated run still requires geometry/route proof.";
+        profile.Status = MapSupport::SourceProfiled;
+        profile.Reason = "Offline v20 navigation cannot prove the required cavern jump/drop transitions for generated groups; a verified mobility adapter is required.";
         profile.Source = "src/server/scripts/Kalimdor/WailingCaverns/instance_wailing_caverns.cpp";
         {
             MapLayout layout;
@@ -127,8 +127,8 @@ std::vector<MapProfile> BuildMapProfiles()
             layout.EntranceZ = -73.66f;
             layout.EntranceO = 5.83f;
             layout.EntranceSource = "world.areatrigger_teleport(ID=228)";
-            layout.Status = MapSupport::Adapted;
-            layout.Reason = "";
+            layout.Status = MapSupport::SourceProfiled;
+            layout.Reason = "Offline v20 navigation cannot prove the required cavern jump/drop transitions for generated groups; a verified mobility adapter is required.";
             layout.Encounters.push_back({585, 3671, "Lady Anacondra", 15.3449f, 297.176f, -87.7016f, 2.80998f, "world.creature(map=43,id=3671)", false, {}, {}});
             layout.Encounters.push_back({586, 3669, "Lord Cobrahn", -151.139f, 414.367f, -72.6294f, 0.279253f, "world.creature(map=43,id=3669)", false, {}, {}});
             layout.Encounters.push_back({587, 3653, "Kresh", -64.4082f, 319.084f, -106.699f, 5.7292f, "world.creature(map=43,id=3653)", false, {}, {}});
@@ -189,8 +189,8 @@ std::vector<MapProfile> BuildMapProfiles()
         MapProfile profile;
         profile.MapId = 48;
         profile.Name = "Blackfathom Deeps";
-        profile.Status = MapSupport::Adapted;
-        profile.Reason = "Source-backed ground arenas and reviewed door/device adapter. Every generated run still requires geometry/route proof.";
+        profile.Status = MapSupport::SourceProfiled;
+        profile.Reason = "Ground and water navigation leave required aquatic stage transitions disconnected; the brazier adapter exists, but full generated-route traversal still needs proof.";
         profile.Source = "src/server/scripts/Kalimdor/BlackfathomDeeps/instance_blackfathom_deeps.cpp";
         {
             MapLayout layout;
@@ -202,8 +202,8 @@ std::vector<MapProfile> BuildMapProfiles()
             layout.EntranceZ = -39.87f;
             layout.EntranceO = 4.53f;
             layout.EntranceSource = "world.areatrigger_teleport(ID=257)";
-            layout.Status = MapSupport::Adapted;
-            layout.Reason = "";
+            layout.Status = MapSupport::SourceProfiled;
+            layout.Reason = "Ground and water navigation leave required aquatic stage transitions disconnected; the brazier adapter exists, but full generated-route traversal still needs proof.";
             layout.Encounters.push_back({219, 4887, "Ghamoo-ra", -442.424f, 211.822f, -52.6367f, 2.23402f, "world.creature(map=48,id=4887)", false, {}, {}});
             layout.Encounters.push_back({220, 4831, "Lady Sarevess", -299.917f, 413.755f, -57.1229f, 3.60618f, "world.creature(map=48,id=4831)", false, {}, {}});
             layout.Encounters.push_back({221, 6243, "Gelihast", -412.653f, 40.919f, -48.1363f, 4.31096f, "world.creature(map=48,id=6243)", false, {}, {}});
@@ -617,8 +617,8 @@ std::vector<MapProfile> BuildMapProfiles()
         MapProfile profile;
         profile.MapId = 289;
         profile.Name = "Scholomance";
-        profile.Status = MapSupport::Adapted;
-        profile.Reason = "Source-backed ground arenas and reviewed door/device adapter. Every generated run still requires geometry/route proof.";
+        profile.Status = MapSupport::SourceProfiled;
+        profile.Reason = "Kirtonos event/perch route is disconnected in offline navigation; a verified grounded event-arena route is required.";
         profile.Source = "src/server/scripts/EasternKingdoms/Scholomance/instance_scholomance.cpp";
         {
             MapLayout layout;
@@ -630,8 +630,8 @@ std::vector<MapProfile> BuildMapProfiles()
             layout.EntranceZ = 134.91f;
             layout.EntranceO = 6.09f;
             layout.EntranceSource = "world.areatrigger_teleport(ID=2567)";
-            layout.Status = MapSupport::Adapted;
-            layout.Reason = "";
+            layout.Status = MapSupport::SourceProfiled;
+            layout.Reason = "Kirtonos event/perch route is disconnected in offline navigation; a verified grounded event-arena route is required.";
             layout.Encounters.push_back({451, 10506, "Kirtonos the Herald", 315.028f, 70.5385f, 102.15f, 0.385971f, "instance_scholomance.cpp:KirtonosSpawn", true, {}, {175564}});
             layout.Encounters.push_back({452, 10503, "Jandice Barov", 268.223f, 73.633f, 95.9245f, 1.64061f, "world.creature(map=289,id=10503)", false, {}, {}});
             layout.Encounters.push_back({453, 11622, "Rattlegore", 137.145f, 171.676f, 95.9664f, 3.28122f, "world.creature(map=289,id=11622)", false, {}, {}});
@@ -1077,9 +1077,9 @@ std::vector<MapProfile> BuildMapProfiles()
             layout.Encounters.push_back({674, 15956, "Anub'Rekhan", 3308.59f, -3476.29f, 287.161f, 3.19395f, "world.creature(map=533,id=15956)", false, {}, {}});
             layout.Encounters.push_back({678, 15953, "Grand Widow Faerlina", 3353.25f, -3620.1f, 261.08f, 4.72984f, "world.creature(map=533,id=15953)", false, {}, {}});
             layout.Encounters.push_back({680, 15952, "Maexxna", 3511.38f, -3921.58f, 299.513f, 1.91986f, "world.creature(map=533,id=15952)", false, {}, {}});
-            layout.Encounters.push_back({701, 15928, "Thaddius", 3513.84f, -2926.55f, 302.914f, 4.13643f, "world.creature(map=533,id=15928)", false, {}, {}});
+            layout.Encounters.push_back({701, 15928, "Thaddius", 3450.45f, -2931.42f, 312.091f, 5.49779f, "src/server/scripts/Northrend/Naxxramas/boss_thaddius.cpp:165 Stalagg ground platform; offline v20 route verified", true, {}, {}});
             layout.Encounters.push_back({689, 16061, "Instructor Razuvious", 2758.93f, -3107.12f, 267.685f, 3.93846f, "world.creature(map=533,id=16061)", false, {}, {}});
-            layout.Encounters.push_back({691, 16060, "Gothik the Harvester", 2642.14f, -3386.96f, 285.492f, 6.26573f, "world.creature(map=533,id=16060)", false, {}, {}});
+            layout.Encounters.push_back({691, 16060, "Gothik the Harvester", 2705.95f, -3412.45f, 267.688f, 2.19126f, "world.spell_target_position(ID=28026) native live-side combat floor; offline v20 route verified", true, {}, {}});
             layout.Encounters.push_back({693, 16065, "The Four Horsemen", 2517.62f, -2959.38f, 245.636f, 5.72468f, "world.creature(map=533,id=16065)", false, {}, {}});
             layout.Encounters.push_back({703, 15989, "Sapphiron", 3522.39f, -5236.78f, 137.709f, 4.50295f, "world.creature(map=533,id=15989)", false, {680, 701, 686, 693}, {}});
             layout.Encounters.push_back({706, 15990, "Kel'Thuzad", 3749.68f, -5114.06f, 142.115f, 2.93215f, "world.creature(map=533,id=15990)", false, {703}, {}});
@@ -1226,8 +1226,8 @@ std::vector<MapProfile> BuildMapProfiles()
         MapProfile profile;
         profile.MapId = 543;
         profile.Name = "Hellfire Citadel: Ramparts";
-        profile.Status = MapSupport::Adapted;
-        profile.Reason = "Source-backed ground arenas and reviewed door/device adapter. Every generated run still requires geometry/route proof.";
+        profile.Status = MapSupport::SourceProfiled;
+        profile.Reason = "The final Vazruden event platform is disconnected in offline navigation; its generated ground arrival/route requires an explicit adapter.";
         profile.Source = "src/server/scripts/Outland/HellfireCitadel/HellfireRamparts/instance_hellfire_ramparts.cpp";
         {
             MapLayout layout;
@@ -1239,8 +1239,8 @@ std::vector<MapProfile> BuildMapProfiles()
             layout.EntranceZ = 68.2491f;
             layout.EntranceO = 0.6687f;
             layout.EntranceSource = "world.areatrigger_teleport(ID=4150)";
-            layout.Status = MapSupport::Adapted;
-            layout.Reason = "";
+            layout.Status = MapSupport::SourceProfiled;
+            layout.Reason = "The final Vazruden event platform is disconnected in offline navigation; its generated ground arrival/route requires an explicit adapter.";
             layout.Encounters.push_back({393, 17306, "Watchkeeper Gargolmar", -1187.19f, 1530.46f, 68.4997f, 2.40991f, "world.creature(map=543,id=17306)", false, {}, {}});
             layout.Encounters.push_back({395, 17308, "Omor the Unscarred", -1122.34f, 1718.41f, 89.4315f, 3.75246f, "world.creature(map=543,id=17308)", false, {}, {}});
             layout.Encounters.push_back({397, 17537, "Vazruden the Herald", -1378.46f, 1698.25f, 104.065f, 0.147869f, "world.creature(map=543,id=17307)", true, {}, {}});
@@ -1312,8 +1312,8 @@ std::vector<MapProfile> BuildMapProfiles()
         MapProfile profile;
         profile.MapId = 546;
         profile.Name = "Coilfang: The Underbog";
-        profile.Status = MapSupport::Adapted;
-        profile.Reason = "Source-backed ground arenas and reviewed door/device adapter. Every generated run still requires geometry/route proof.";
+        profile.Status = MapSupport::SourceProfiled;
+        profile.Reason = "The Ghazan aquatic arena exit is disconnected in offline navigation; a verified generated swim/drop transition is required.";
         profile.Source = "src/server/scripts/Outland/CoilfangReservoir/underbog/instance_the_underbog.cpp";
         {
             MapLayout layout;
@@ -1325,8 +1325,8 @@ std::vector<MapProfile> BuildMapProfiles()
             layout.EntranceZ = -2.75334f;
             layout.EntranceO = 5.57082f;
             layout.EntranceSource = "world.areatrigger_teleport(ID=4363)";
-            layout.Status = MapSupport::Adapted;
-            layout.Reason = "";
+            layout.Status = MapSupport::SourceProfiled;
+            layout.Reason = "The Ghazan aquatic arena exit is disconnected in offline navigation; a verified generated swim/drop transition is required.";
             layout.Encounters.push_back({321, 17770, "Hungarfen", -121.344f, -388.626f, 36.8659f, 1.39626f, "world.creature(map=546,id=17770)", false, {}, {}});
             layout.Encounters.push_back({323, 18105, "Ghaz'an", 193.68f, -425.001f, 43.536f, 4.91f, "world.creature(map=546,id=18105)", false, {}, {}});
             layout.Encounters.push_back({330, 17826, "Swamplord Musel'ek", 288.582f, -121.831f, 29.7033f, 6.07879f, "world.creature(map=546,id=17826)", false, {}, {}});
@@ -1341,8 +1341,8 @@ std::vector<MapProfile> BuildMapProfiles()
         MapProfile profile;
         profile.MapId = 547;
         profile.Name = "Coilfang: The Slave Pens";
-        profile.Status = MapSupport::Adapted;
-        profile.Reason = "Source-backed ground arenas and reviewed door/device adapter. Every generated run still requires geometry/route proof.";
+        profile.Status = MapSupport::SourceProfiled;
+        profile.Reason = "Required Slave Pens fall/swim transitions remain disconnected in offline navigation; generated group traversal needs an explicit proof or adapter.";
         profile.Source = "src/server/scripts/Outland/CoilfangReservoir/SlavePens/instance_the_slave_pens.cpp";
         {
             MapLayout layout;
@@ -1354,8 +1354,8 @@ std::vector<MapProfile> BuildMapProfiles()
             layout.EntranceZ = -0.801547f;
             layout.EntranceO = 1.47574f;
             layout.EntranceSource = "world.areatrigger_teleport(ID=4365)";
-            layout.Status = MapSupport::Adapted;
-            layout.Reason = "";
+            layout.Status = MapSupport::SourceProfiled;
+            layout.Reason = "Required Slave Pens fall/swim transitions remain disconnected in offline navigation; generated group traversal needs an explicit proof or adapter.";
             layout.Encounters.push_back({304, 17941, "Mennu the Betrayer", 49.4763f, -380.219f, 3.03558f, 3.17405f, "world.creature(map=547,id=17941)", false, {}, {}});
             layout.Encounters.push_back({305, 17991, "Rokmar the Crackler", 18.3212f, -448.448f, 3.0559f, 3.3803f, "world.creature(map=547,id=17991)", false, {}, {}});
             layout.Encounters.push_back({306, 17942, "Quagmirran", -281.096f, -667.138f, 9.40212f, 5.84685f, "world.creature(map=547,id=17942)", false, {}, {}});
@@ -1415,7 +1415,7 @@ std::vector<MapProfile> BuildMapProfiles()
             layout.EntranceSource = "world.areatrigger_teleport(ID=4470)";
             layout.Status = MapSupport::Adapted;
             layout.Reason = "";
-            layout.Encounters.push_back({730, 19514, "Al'ar", 377.719f, -18.5435f, 42.8664f, 1.09319f, "world.creature(map=550,id=19514)", false, {}, {}});
+            layout.Encounters.push_back({730, 19514, "Al'ar", 331.0f, 0.01f, -2.38f, 0.0f, "src/server/scripts/Outland/TempestKeep/Eye/boss_alar.cpp alarPoints[POINT_MIDDLE] grounded phase2 arena", true, {}, {}});
             layout.Encounters.push_back({731, 19516, "Void Reaver", 424.235f, 403.475f, 14.9773f, 4.99164f, "world.creature(map=550,id=19516)", false, {}, {}});
             layout.Encounters.push_back({732, 18805, "High Astromancer Solarian", 432.74f, -373.645f, 18.0138f, 1.39626f, "world.creature(map=550,id=18805)", false, {}, {}});
             layout.Encounters.push_back({733, 19622, "Kael'thas Sunstrider", 795.408f, -1.60475f, 48.8118f, 3.14159f, "world.creature(map=550,id=19622)", false, {}, {}});
@@ -2103,8 +2103,8 @@ std::vector<MapProfile> BuildMapProfiles()
         MapProfile profile;
         profile.MapId = 601;
         profile.Name = "Azjol-Nerub";
-        profile.Status = MapSupport::Adapted;
-        profile.Reason = "Source-backed ground arenas and reviewed door/device adapter. Every generated run still requires geometry/route proof.";
+        profile.Status = MapSupport::SourceProfiled;
+        profile.Reason = "Hadronox to Anubarak uses a required descent outside the static walking graph; generated bot-safe descent must be adapted and verified.";
         profile.Source = "src/server/scripts/Northrend/AzjolNerub/AzjolNerub/instance_azjol_nerub.cpp";
         {
             MapLayout layout;
@@ -2116,8 +2116,8 @@ std::vector<MapProfile> BuildMapProfiles()
             layout.EntranceZ = 831.351f;
             layout.EntranceO = 5.5f;
             layout.EntranceSource = "world.areatrigger_teleport(ID=5117)";
-            layout.Status = MapSupport::Adapted;
-            layout.Reason = "";
+            layout.Status = MapSupport::SourceProfiled;
+            layout.Reason = "Hadronox to Anubarak uses a required descent outside the static walking graph; generated bot-safe descent must be adapted and verified.";
             layout.Encounters.push_back({264, 28684, "Krik'thir the Gatewatcher", 529.56f, 646.233f, 777.408f, 1.53589f, "world.creature(map=601,id=28684)", false, {}, {}});
             layout.Encounters.push_back({265, 28921, "Hadronox", 522.531f, 544.911f, 674.679f, 5.63362f, "world.creature(map=601,id=28921)", false, {}, {}});
             layout.Encounters.push_back({266, 29120, "Anub'arak", 551.018f, 248.278f, 223.972f, 1.5708f, "world.creature(map=601,id=29120)", false, {}, {}});
@@ -2295,8 +2295,8 @@ std::vector<MapProfile> BuildMapProfiles()
         MapProfile profile;
         profile.MapId = 615;
         profile.Name = "The Obsidian Sanctum";
-        profile.Status = MapSupport::Adapted;
-        profile.Reason = "Source-backed ground arenas and reviewed door/device adapter. Every generated run still requires geometry/route proof.";
+        profile.Status = MapSupport::SourceProfiled;
+        profile.Reason = "Drake and Sartharion arena routes require magma/unsafe terrain outside the bot-safe navigation graph; safe generated routes need an explicit adapter.";
         profile.Source = "src/server/scripts/Northrend/ChamberOfAspects/ObsidianSanctum/instance_obsidian_sanctum.cpp";
         {
             MapLayout layout;
@@ -2308,8 +2308,8 @@ std::vector<MapProfile> BuildMapProfiles()
             layout.EntranceZ = 65.549f;
             layout.EntranceO = 1.578f;
             layout.EntranceSource = "world.areatrigger_teleport(ID=5243)";
-            layout.Status = MapSupport::Adapted;
-            layout.Reason = "";
+            layout.Status = MapSupport::SourceProfiled;
+            layout.Reason = "Drake and Sartharion arena routes require magma/unsafe terrain outside the bot-safe navigation graph; safe generated routes need an explicit adapter.";
             layout.Encounters.push_back({737, 30452, "Tenebron", 3239.07f, 657.235f, 86.8775f, 4.74729f, "world.creature(map=615,id=30452)", false, {}, {}});
             layout.Encounters.push_back({739, 30451, "Shadron", 3363.06f, 525.28f, 98.362f, 4.76475f, "world.creature(map=615,id=30451)", false, {}, {}});
             layout.Encounters.push_back({741, 30449, "Vesperon", 3145.68f, 520.71f, 89.7f, 4.64258f, "world.creature(map=615,id=30449)", false, {}, {}});
@@ -2366,13 +2366,16 @@ std::vector<MapProfile> BuildMapProfiles()
             layout.Status = MapSupport::Adapted;
             layout.Reason = "";
             layout.Encounters.push_back({259, 29309, "Elder Nadox", 679.892f, -905.467f, 25.6978f, 3.66519f, "world.creature(map=619,id=29309)", false, {}, {}});
-            layout.Encounters.push_back({260, 29308, "Prince Taldaram", 528.734f, -845.998f, 42.0351f, 0.680678f, "world.creature(map=619,id=29308)", false, {}, {}});
-            layout.Encounters.push_back({261, 29310, "Jedoga Shadowseeker", 372.331f, -705.278f, -0.624178f, 5.42797f, "world.creature(map=619,id=29310)", false, {}, {}});
+            layout.Encounters.push_back({260, 29308, "Prince Taldaram", 528.734f, -845.998f, 11.5426f, 0.680678f, "boss_prince_taldaram.cpp ACTION_REMOVE_PRISON ground landing; v20 local ground projection", true, {}, {193093, 193094}});
+            layout.Encounters.push_back({261, 29310, "Jedoga Shadowseeker", 372.330994f, -705.278015f, -16.179716f, 5.42797f, "boss_jedoga_shadowseeker.cpp JedogaPosition[1] ground combat landing", true, {}, {}});
             layout.Encounters.push_back({262, 30258, "Amanitar", 340.173f, -878.592f, -74.8638f, 0.331613f, "world.creature(map=619,id=30258)", false, {}, {}});
             layout.Encounters.push_back({263, 29311, "Herald Volazj", 519.913f, -441.813f, 26.4394f, 4.72984f, "world.creature(map=619,id=29311)", false, {}, {}});
             profile.Layouts.push_back(std::move(layout));
         }
         profile.Gates.push_back({192236, GateKind::Passage, {260}, {}, "src/server/scripts/Northrend/AzjolNerub/ahnkahet/instance_ahnkahet.cpp:38"});
+        profile.Gates.push_back({193564, GateKind::Interaction, {}, {193093, 193094}, "instance_ahnkahet.cpp + boss_prince_taldaram.cpp ACTION_REMOVE_PRISON"});
+        profile.Interactions.push_back({193093, 0, 0, 0, 0, "One prison sphere is deactivated. Both spheres must be used before this guardian awakens.", "instance_ahnkahet.cpp DATA_TELDRAM_SPHERE1", false});
+        profile.Interactions.push_back({193094, 0, 0, 0, 0, "One prison sphere is deactivated. Both spheres must be used before this guardian awakens.", "instance_ahnkahet.cpp DATA_TELDRAM_SPHERE2", false});
         profile.EnvironmentHelpers = {};
         profile.UtilityChests = {};
         profiles.push_back(std::move(profile));
@@ -2569,7 +2572,7 @@ std::vector<MapProfile> BuildMapProfiles()
             layout.Reason = "";
             layout.Encounters.push_back({834, 36494, "Forgemaster Garfrost", 712.137f, -215.701f, 527.066f, 5.8679f, "world.creature(map=658,id=36494)", false, {}, {}});
             layout.Encounters.push_back({836, 36476, "Krick", 852.849f, 123.528f, 510.029f, 3.26377f, "world.creature(map=658,id=36476)", false, {}, {}});
-            layout.Encounters.push_back({838, 36658, "Overlrod Tyrannus", 522.35f, 226.427f, 548.0f, 3.14f, "world.creature(map=658,id=36794)", true, {834, 836}, {}});
+            layout.Encounters.push_back({838, 36658, "Overlrod Tyrannus", 1023.46f, 159.12f, 628.2f, 5.23f, "boss_scourgelord_tyrannus.cpp ACTION_START_TYRANNUS_FIGHT exitPos ground landing", true, {834, 836}, {}});
             profile.Layouts.push_back(std::move(layout));
         }
         profile.Gates.push_back({201885, GateKind::Passage, {834, 836}, {}, "instance_pit_of_saron.cpp:225 GO_ICE_WALL"});

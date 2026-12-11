@@ -86,6 +86,11 @@ TEST(DMMapProfile, FullDungeonAndRaidRostersIncludeEventBossArenas)
         ASSERT_EQ(profile->Layouts.size(), 1u);
         EXPECT_EQ(SelectEncounterAnchors(profile->Layouts[0], 123).size(), expected.second);
     }
+    auto const& deadmines = FindMapProfile(36)->Layouts[0];
+    EXPECT_EQ(SelectEncounterAnchors(deadmines, 123, 3, 3).size(), 3u);
+    EXPECT_TRUE(SelectEncounterAnchors(deadmines, 123, 0, 3).empty());
+    EXPECT_TRUE(SelectEncounterAnchors(deadmines, 123, 4, 3).empty());
+    EXPECT_TRUE(SelectEncounterAnchors(deadmines, 123, 1, 8).empty());
     auto const& sneed = Anchor(36, 643);
     EXPECT_TRUE(sneed.EventSpawn);
     EXPECT_NE(sneed.Source.find("642"), std::string::npos);

@@ -118,9 +118,11 @@ public:
                         session->Rules.Emblems.PerBoss, session->Rules.Emblems.Completion, session->Rules.Emblems.Item);
                     if (Creature* creature = map->GetCreature(actor.Guid))
                     {
-                        handler->PSendSysMessage("Boss {}: health={}/{} scale={:.3f} collision={:.2f}x{:.2f} "
+                        handler->PSendSysMessage("Boss {}: guid={} faction={} react={} combat={} health={}/{} scale={:.3f} collision={:.2f}x{:.2f} "
                             "damage={:.1f}-{:.1f} pos={:.2f},{:.2f},{:.2f},{:.2f}",
-                            creature->GetEntry(), creature->GetHealth(), creature->GetMaxHealth(),
+                            creature->GetEntry(), creature->GetGUID().GetRawValue(), creature->GetFaction(),
+                            uint32(creature->GetReactState()), creature->IsInCombat() ? 1 : 0,
+                            creature->GetHealth(), creature->GetMaxHealth(),
                             creature->GetObjectScale(),
                             creature->GetCollisionWidth(), creature->GetCollisionHeight(),
                             creature->GetFloatValue(UNIT_FIELD_MINDAMAGE),
@@ -130,6 +132,36 @@ public:
                     }
                 }
 
+        uint32 loadedAlive = 0, hostile = 0, aggressive = 0, gated = 0, anomalies = 0, samples = 0;
+        if (Map* map = sMapMgr->FindMap(session->MapId, session->InstanceId))
+            for (auto const& actor : session->SpawnedCreatures)
+            {
+                if (!actor.Guid || !Expedition::Owns(actor.Identity, session->RunId, session->MapId, session->InstanceId))
+                    continue;
+
+                Creature* creature = map->GetCreature(actor.Guid);
+                if (!creature || !creature->IsAlive())
+                    continue;
+
+                ++loadedAlive;
+                bool factionValid = creature->GetFaction() == 14;
+                bool aggressiveValid = creature->GetReactState() == REACT_AGGRESSIVE;
+                bool locked = actor.IsBoss && !CanActivateGeneratedEncounter(creature, actor.EncounterId);
+                hostile += factionValid;
+                aggressive += aggressiveValid;
+                gated += locked;
+                anomalies += !factionValid || (!aggressiveValid && !locked);
+                if (!actor.IsBoss && samples < 3)
+                {
+                    ++samples;
+                    handler->PSendSysMessage("Trash sample: guid={} entry={} faction={} react={} combat={}",
+                        creature->GetGUID().GetRawValue(), creature->GetEntry(), creature->GetFaction(),
+                        uint32(creature->GetReactState()), creature->IsInCombat() ? 1 : 0);
+                }
+            }
+        handler->PSendSysMessage("Loaded alive planned actors: {} hostile14={} aggressive={} gatedBosses={} anomalies={}; pendingRewardEvents={}",
+            loadedAlive, hostile, aggressive, gated, anomalies, session->PendingRewardEvents);
+        handler->SendSysMessage(sDungeonMasterMgr->GetSessionStatusString(session));
         return true;
     }
 

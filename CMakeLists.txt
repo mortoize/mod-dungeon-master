@@ -13,6 +13,7 @@ set_property(
   "${CMAKE_CURRENT_LIST_DIR}/src/DMMapProfileData.cpp"
   "${CMAKE_CURRENT_LIST_DIR}/tests/DMEncounterPolicyTest.cpp"
   "${CMAKE_CURRENT_LIST_DIR}/tests/DMRunPolicyTest.cpp"
+  "${CMAKE_CURRENT_LIST_DIR}/tests/DMGroundAnchorTest.cpp"
   "${CMAKE_CURRENT_LIST_DIR}/tests/DMMapProfileTest.cpp")
 
 set_property(

@@ -573,15 +573,17 @@
             132.9,
             -73.66,
             5.83
-          ]
+          ],
+          "status": "SourceProfiled",
+          "reason": "Offline v20 navigation cannot prove the required cavern jump/drop transitions for generated groups; a verified mobility adapter is required."
         }
       ],
       "gates": [],
       "interactions": [],
       "helpers": [],
       "utility": [],
-      "status": "Adapted",
-      "reason": "Source-backed ground arenas and reviewed door/device adapter. Every generated run still requires geometry/route proof."
+      "status": "SourceProfiled",
+      "reason": "Offline v20 navigation cannot prove the required cavern jump/drop transitions for generated groups; a verified mobility adapter is required."
     },
     {
       "id": 44,
@@ -819,7 +821,9 @@
             106.96,
             -39.87,
             4.53
-          ]
+          ],
+          "status": "SourceProfiled",
+          "reason": "Ground and water navigation leave required aquatic stage transitions disconnected; the brazier adapter exists, but full generated-route traversal still needs proof."
         }
       ],
       "gates": [
@@ -896,8 +900,8 @@
       ],
       "helpers": [],
       "utility": [],
-      "status": "Adapted",
-      "reason": "Source-backed ground arenas and reviewed door/device adapter. Every generated run still requires geometry/route proof."
+      "status": "SourceProfiled",
+      "reason": "Ground and water navigation leave required aquatic stage transitions disconnected; the brazier adapter exists, but full generated-route traversal still needs proof."
     },
     {
       "id": 70,
@@ -2576,7 +2580,9 @@
             127.05,
             134.91,
             6.09
-          ]
+          ],
+          "status": "SourceProfiled",
+          "reason": "Kirtonos event/perch route is disconnected in offline navigation; a verified grounded event-arena route is required."
         }
       ],
       "gates": [
@@ -2675,8 +2681,8 @@
       ],
       "helpers": [],
       "utility": [],
-      "status": "Adapted",
-      "reason": "Source-backed ground arenas and reviewed door/device adapter. Every generated run still requires geometry/route proof."
+      "status": "SourceProfiled",
+      "reason": "Kirtonos event/perch route is disconnected in offline navigation; a verified grounded event-arena route is required."
     },
     {
       "id": 309,
@@ -4586,14 +4592,20 @@
               "entry": 15928,
               "name": "Thaddius",
               "xyz": [
+                3450.45,
+                -2931.42,
+                312.091,
+                5.49779
+              ],
+              "source": "src/server/scripts/Northrend/Naxxramas/boss_thaddius.cpp:165 Stalagg ground platform; offline v20 route verified",
+              "event": true,
+              "prerequisites": [],
+              "original_reset_spawn": [
                 3513.84,
                 -2926.55,
                 302.914,
                 4.13643
-              ],
-              "source": "world.creature(map=533,id=15928)",
-              "event": false,
-              "prerequisites": []
+              ]
             },
             {
               "id": 689,
@@ -4614,14 +4626,20 @@
               "entry": 16060,
               "name": "Gothik the Harvester",
               "xyz": [
+                2705.95,
+                -3412.45,
+                267.688,
+                2.19126
+              ],
+              "source": "world.spell_target_position(ID=28026) native live-side combat floor; offline v20 route verified",
+              "event": true,
+              "prerequisites": [],
+              "original_reset_spawn": [
                 2642.14,
                 -3386.96,
                 285.492,
                 6.26573
-              ],
-              "source": "world.creature(map=533,id=16060)",
-              "event": false,
-              "prerequisites": []
+              ]
             },
             {
               "id": 693,
@@ -5406,15 +5424,17 @@
             1641.12,
             68.2491,
             0.6687
-          ]
+          ],
+          "status": "SourceProfiled",
+          "reason": "The final Vazruden event platform is disconnected in offline navigation; its generated ground arrival/route requires an explicit adapter."
         }
       ],
       "gates": [],
       "interactions": [],
       "helpers": [],
       "utility": [],
-      "status": "Adapted",
-      "reason": "Source-backed ground arenas and reviewed door/device adapter. Every generated run still requires geometry/route proof."
+      "status": "SourceProfiled",
+      "reason": "The final Vazruden event platform is disconnected in offline navigation; its generated ground arrival/route requires an explicit adapter."
     },
     {
       "id": 544,
@@ -5636,15 +5656,17 @@
             -16.2008,
             -2.75334,
             5.57082
-          ]
+          ],
+          "status": "SourceProfiled",
+          "reason": "The Ghazan aquatic arena exit is disconnected in offline navigation; a verified generated swim/drop transition is required."
         }
       ],
       "gates": [],
       "interactions": [],
       "helpers": [],
       "utility": [],
-      "status": "Adapted",
-      "reason": "Source-backed ground arenas and reviewed door/device adapter. Every generated run still requires geometry/route proof."
+      "status": "SourceProfiled",
+      "reason": "The Ghazan aquatic arena exit is disconnected in offline navigation; a verified generated swim/drop transition is required."
     },
     {
       "id": 547,
@@ -5704,15 +5726,17 @@
             -131.957,
             -0.801547,
             1.47574
-          ]
+          ],
+          "status": "SourceProfiled",
+          "reason": "Required Slave Pens fall/swim transitions remain disconnected in offline navigation; generated group traversal needs an explicit proof or adapter."
         }
       ],
       "gates": [],
       "interactions": [],
       "helpers": [],
       "utility": [],
-      "status": "Adapted",
-      "reason": "Source-backed ground arenas and reviewed door/device adapter. Every generated run still requires geometry/route proof."
+      "status": "SourceProfiled",
+      "reason": "Required Slave Pens fall/swim transitions remain disconnected in offline navigation; generated group traversal needs an explicit proof or adapter."
     },
     {
       "id": 548,
@@ -5838,14 +5862,20 @@
               "entry": 19514,
               "name": "Al'ar",
               "xyz": [
+                331.0,
+                0.01,
+                -2.38,
+                0.0
+              ],
+              "source": "src/server/scripts/Outland/TempestKeep/Eye/boss_alar.cpp alarPoints[POINT_MIDDLE] grounded phase2 arena",
+              "event": true,
+              "prerequisites": [],
+              "original_reset_spawn": [
                 377.719,
                 -18.5435,
                 42.8664,
                 1.09319
-              ],
-              "source": "world.creature(map=550,id=19514)",
-              "event": false,
-              "prerequisites": []
+              ]
             },
             {
               "id": 731,
@@ -8422,7 +8452,9 @@
             795.968,
             831.351,
             5.5
-          ]
+          ],
+          "status": "SourceProfiled",
+          "reason": "Hadronox to Anubarak uses a required descent outside the static walking graph; generated bot-safe descent must be adapted and verified."
         }
       ],
       "gates": [
@@ -8466,8 +8498,8 @@
       "interactions": [],
       "helpers": [],
       "utility": [],
-      "status": "Adapted",
-      "reason": "Source-backed ground arenas and reviewed door/device adapter. Every generated run still requires geometry/route proof."
+      "status": "SourceProfiled",
+      "reason": "Hadronox to Anubarak uses a required descent outside the static walking graph; generated bot-safe descent must be adapted and verified."
     },
     {
       "id": 602,
@@ -9333,15 +9365,17 @@
             385.86,
             65.549,
             1.578
-          ]
+          ],
+          "status": "SourceProfiled",
+          "reason": "Drake and Sartharion arena routes require magma/unsafe terrain outside the bot-safe navigation graph; safe generated routes need an explicit adapter."
         }
       ],
       "gates": [],
       "interactions": [],
       "helpers": [],
       "utility": [],
-      "status": "Adapted",
-      "reason": "Source-backed ground arenas and reviewed door/device adapter. Every generated run still requires geometry/route proof."
+      "status": "SourceProfiled",
+      "reason": "Drake and Sartharion arena routes require magma/unsafe terrain outside the bot-safe navigation graph; safe generated routes need an explicit adapter."
     },
     {
       "id": 616,
@@ -9413,26 +9447,42 @@
               "xyz": [
                 528.734,
                 -845.998,
+                11.5426,
+                0.680678
+              ],
+              "source": "boss_prince_taldaram.cpp ACTION_REMOVE_PRISON ground landing; v20 local ground projection",
+              "event": true,
+              "prerequisites": [],
+              "original_reset_spawn": [
+                528.734,
+                -845.998,
                 42.0351,
                 0.680678
               ],
-              "source": "world.creature(map=619,id=29308)",
-              "event": false,
-              "prerequisites": []
+              "required_interactions": [
+                193093,
+                193094
+              ]
             },
             {
               "id": 261,
               "entry": 29310,
               "name": "Jedoga Shadowseeker",
               "xyz": [
+                372.330994,
+                -705.278015,
+                -16.179716,
+                5.42797
+              ],
+              "source": "boss_jedoga_shadowseeker.cpp JedogaPosition[1] ground combat landing",
+              "event": true,
+              "prerequisites": [],
+              "original_reset_spawn": [
                 372.331,
                 -705.278,
                 -0.624178,
                 5.42797
-              ],
-              "source": "world.creature(map=619,id=29310)",
-              "event": false,
-              "prerequisites": []
+              ]
             },
             {
               "id": 262,
@@ -9481,9 +9531,38 @@
           ],
           "interactions": [],
           "source": "src/server/scripts/Northrend/AzjolNerub/ahnkahet/instance_ahnkahet.cpp:38"
+        },
+        {
+          "entry": 193564,
+          "kind": "Interaction",
+          "encounters": [],
+          "interactions": [
+            193093,
+            193094
+          ],
+          "source": "instance_ahnkahet.cpp + boss_prince_taldaram.cpp ACTION_REMOVE_PRISON"
         }
       ],
-      "interactions": [],
+      "interactions": [
+        {
+          "entry": 193093,
+          "item": 0,
+          "encounter": 0,
+          "wavesize": 0,
+          "waveentry": 0,
+          "explanation": "Both prison spheres must be used before this guardian awakens.",
+          "source": "instance_ahnkahet.cpp two prison sphere persistent states"
+        },
+        {
+          "entry": 193094,
+          "item": 0,
+          "encounter": 0,
+          "wavesize": 0,
+          "waveentry": 0,
+          "explanation": "Both prison spheres must be used before this guardian awakens.",
+          "source": "instance_ahnkahet.cpp two prison sphere persistent states"
+        }
+      ],
       "helpers": [],
       "utility": [],
       "status": "Adapted",
@@ -10206,16 +10285,22 @@
               "entry": 36658,
               "name": "Overlrod Tyrannus",
               "xyz": [
-                522.35,
-                226.427,
-                548.0,
-                3.14
+                1023.46,
+                159.12,
+                628.2,
+                5.23
               ],
-              "source": "world.creature(map=658,id=36794)",
+              "source": "boss_scourgelord_tyrannus.cpp ACTION_START_TYRANNUS_FIGHT exitPos ground landing",
               "event": true,
               "prerequisites": [
                 834,
                 836
+              ],
+              "original_reset_spawn": [
+                522.35,
+                226.427,
+                548.0,
+                3.14
               ]
             }
           ],
