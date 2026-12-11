@@ -207,8 +207,7 @@ public:
             ActionLine(player, "Back", Main);
             Finish(player, creature, text);
         }
-        else if (action == LegacyRoguelike && sDMConfig->IsEnabled() && sDMConfig->IsRoguelikeEnabled()
-            && !GetExpeditionSettings().Enabled)
+        else if (action == LegacyRoguelike && sDMConfig->IsEnabled() && sDMConfig->IsRoguelikeEnabled())
         {
             auto tiers = sDMConfig->GetDifficultiesForLevel(player->GetLevel());
             auto const& themes = sDMConfig->GetThemes();
@@ -287,7 +286,8 @@ private:
         {
             if (GetExpeditionSettings().Enabled)
                 ActionLine(player, "Begin a random expedition", Begin);
-            else if (sDMConfig->IsRoguelikeEnabled())
+
+            if (sDMConfig->IsRoguelikeEnabled())
                 ActionLine(player, "Begin a legacy roguelike run", LegacyRoguelike);
         }
         else
