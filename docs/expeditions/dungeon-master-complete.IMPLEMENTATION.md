@@ -114,9 +114,26 @@ not a completed multi-floor chain.
 
 The first exact-image restart marked a staged active run `aborted-restart`. Before native login, an orphan DM
 binding and an ordinary control binding both existed. Login removed only the DM binding and retained the control.
-Delivered state stayed unchanged:50 delivered claims,54 mails,270000 copper,18 Triumph and 31 Frost. This is
-anti-duplication evidence at that restart boundary. Pending-claim/second-restart and production-runtime packaging
-checks were still in progress at this documentation boundary.
+Delivered state stayed unchanged: 50 delivered claims, 54 mails, 270000 copper, 18 Triumph and 31 Frost.
+
+The final production-runtime restart used the real entrypoint as UID/GID 1000. A real legacy Pit run had remained
+active after graceful shutdown while waiting for loot rolls; startup marked it `aborted-restart`. Native login
+first verified its saved map 658, then the server sent `NEW_WORLD` to map 0 at Stormwind (-8842,626,94.3), followed
+by the client's `WORLDPORT_ACK`. A native `.saveall` chat command confirmed that all players were saved, and normal
+logout completed with response values [0,1] and `LOGOUT_COMPLETE`. The character row ended at map 0, instance 0,
+online 0, with its temporary DM binding removed. The earlier staged run24 end timestamp remained unchanged.
+Exact SQL SHA comparison of 52 delivered own claims and their mail records was unchanged before/after this restart.
+This proves natural restart safe-abort, native return/save/logout cleanup and no duplicate delivered rewards at
+that boundary. It was neither a forced crash nor an injected pending-claim delivery probe. The earlier staged
+normal-control binding preservation result remains separate; no second-restart normal-bind claim is inferred.
+Evidence: `dm-native-recovery-production-python.json` in the parent work log.
+
+All three production runtime images used the same tested DM `b3b40e1` / FastForward `9d3a443` source snapshot.
+Default UID/GID 1000, dynamic-library resolution, embedded exact source manifest and version/help entrypoint checks
+passed. The real database-import entrypoint ran twice: seven discovered module updates, exit 0, all databases
+up to date. Native auth/world boot reported zero pending updates, and the auth TCP listener opened successfully.
+These are local production-image packaging/boot checks. Registry publication and Monster rollout were not run;
+they do not establish compatibility of an unverified fresh data package or production mount.
 
 Private evidence: parent `dm-party-completion-claims-build13.txt`, `dm-native-gunpowder-cannon-build13.json`,
 `dm-first-natural-kill-spells-build13.json` and `dm-phases-build13.json`. These fixture results do not certify
@@ -147,7 +164,7 @@ all schools/roots, all modes, a production realm, HD visuals, full opened-door t
 | R21 | Mechanic compatibility, room, participant, level and capability filters; telegraph and hazard budgets. | DMEncounterPolicy, PhasedEncounterAI | Pure compatibility/timing tests pass; solo/party/raid counterplay pending. |
 | R22 | Scoped custom encounter flag bypasses native PB map strategies; public hazard bridge only. | Core PublicEncounterHazards + PlayerBots integration | Actual custom flag false→true→false passed across private entry/exit. Parent owns bridge tests; real warning dodge/role reaction checks remain. |
 | R23 | Actual dynamic English NPC text; explanation/locked reason/statistics are body text, actions revalidated. | npc_dungeon_master, core PlayerMenu API | Final packet/cache and two-user client verification pending. |
-| R24 | Possible nature/mode/tier/reward requirements and route-size duration estimate; hidden thresholds/spells in GM inspect. | NPC review, DescribePhasedEncounter | Readable combat telegraphs implemented; UI/cast observation pending. |
+| R24 | Possible nature/mode/tier/reward requirements and route-size duration estimate; hidden thresholds/spells in GM inspect. | NPC review, DescribePhasedEncounter | Native `SMSG_SPELL_GO` casts observed in isolated encounters; HD telegraph visuals and NPC UI presentation remain manual checks. |
 | R25 | Out to original point, in to identical private instance; combat/death/fall/vehicle/pending checks. | TeleportExpeditionPlayer | Removed members can still exit but cannot return; re-resolve after teleports. Actual out/in preserved 36/1 and the same blueprint; configured immediate-return cooldown denied then later permitted reentry. Client eye integration is separate. |
 | R26 | Fixed roster, native group remove/disband/leader events, no backfill, sticky kick reentry closure, last-human empty grace. | DungeonMasterMgr::Update, player hooks | Actual 30 s last-human TTL ignored a remaining bot, returned it and cleaned binds; native kick/out/reinvite into the same party denied return. Broader disconnect/reconnect scenarios remain. |
 | R27 | Phase scheduler/hazard/helper/summon/aura reset, immediate Pit run-end stop; same actor plan; no unloaded-pointer kill. | ActorLife, CleanupSession, PhasedEncounterAI | Ownership/death pure tests pass; repeat wipe/abort leakage checks pending. |
@@ -159,9 +176,9 @@ all schools/roots, all modes, a production realm, HD visuals, full opened-door t
 | R33 | Global versus personal counts separated; full profile/layout/version ranking key; legacy rows preserved. | JournalRunResult, RoguelikeMgr::SaveStats | Source reviewed; multi-player and profile-isolation DB assertions pending. |
 | R34 | Validated active configuration snapshots; invalid rules closed; disable drains ownership; inactive add knobs unexposed. | LoadExpeditionSettings, RunRules, RoguelikeRun snapshots | Actual disable-new-admission during active Pit preserved blueprint/rewards and drained completion; later admission denied until restored. Full reload/legacy matrix remains. |
 | R35 | Legacy/Rogue share private reservation, actor/loot/reward safety; unique floor RunIds and parent epoch; own capped 60000 aura. | RoguelikeMgr, LegacyFloorScale, owned aura script | Actual NPC Rogue UK start/return and legacy-private Pit hazard passed. Historical classic entry stays internal; stats retained. Completed floor-chain/wipe/aura checks remain. |
-| R36 | Versioned journal, active-run restart abort, orphan temporary bind recovery, pending reward replay. | InitializeRewardService, RecoverOrphanedExpeditionBinds | Actual startup aborted the active run; login removed only the DM orphan binding and preserved the normal control;50 delivered claims/mails/currencies unchanged. Further restart checks continue. |
+| R36 | Versioned journal, active-run restart abort, orphan temporary bind recovery, pending reward replay. | InitializeRewardService, RecoverOrphanedExpeditionBinds | Real legacy-run restart safe-abort, native Stormwind return/save/logout and temporary-bind cleanup passed; 52 delivered claims/mail SQL SHA unchanged. Forced-crash/pending-delivery probes remain untested. |
 | R37 | Boss-first activation with reserved guardian slots, bounded near-player population, safe idle unload, bounded hazard/worker batches and empty grace. | ActivatePlannedActors, reward worker, PhasedEncounterAI | No missing-pointer death/5000 elite sweep; large-map/leak/tick measurements pending. |
-| R38 | Additive module migrations; no base SQL/NPC coordinate reset; Playerbot-core APIs; own fork, no PR. | Module SQL updates, parent release workflow | Parent owns final clean build, pinned commits, fork pushes and release evidence; Monster untouched this round. |
+| R38 | Additive module migrations; no base SQL/NPC coordinate reset; Playerbot-core APIs; own fork, no PR. | Module SQL updates, parent release workflow | Same-source three production runtimes passed UID/GID, libraries, manifest and real entrypoint checks; importer twice/auth/world boot passed. Fork push is parent-owned; registry/Monster rollout not run. |
 | R39 | Per-nine-profile 80 rules:Party 47241/Raid 49426; boss/completion amounts, bot/min-level gates, optional UTC cap. | EmblemRule, EarnEncounterRewards, dm_reward_budgets | Actual Party mailed 9 Triumph, Raid 10 mailed 12 Frost and Raid 25 mailed 17 Frost, with all claims delivered once. Prepared cap/rollback pass; currency/vendor/client checks remain. |
 | R40 | Global minimum applies each human/bot on NPC/command/direct/legacy/Rogue entry with stricter profile gates. | AdmissionFailure, CreateSession, CollectExpeditionMembers | Pure exact-boundary/no-average-bypass tests pass; server entry-path matrix pending. |
 
