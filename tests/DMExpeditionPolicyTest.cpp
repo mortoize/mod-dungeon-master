@@ -354,3 +354,28 @@ TEST(DMExpeditionPolicyTest, LevelingRewardsRiseWithDifficultyButCannotReachEndg
         EXPECT_LE(ResolveLootBand(heroic, level).Maximum, ResolveLootBand(mythic, level).Maximum);
     }
 }
+
+TEST(DMExpeditionPolicyTest, RoundedAnchorFindsNearbyCollisionFloorWithoutAcceptingOtherStories)
+{
+    // Deadmines source entrance rounds 0.315 mm below its actual WMO triangle.
+    float const sourceZ = 61.78f;
+    float const triangleZ = 61.780315f;
+    auto downwardRay = [&](float origin)
+    {
+        return origin >= triangleZ ? triangleZ : -100000.0f;
+    };
+    EXPECT_LT(downwardRay(sourceZ), -99999);
+    auto floor = ProbeNearbyFloor(sourceZ, 5, downwardRay);
+    ASSERT_TRUE(floor);
+    EXPECT_FLOAT_EQ(*floor, triangleZ);
+    EXPECT_TRUE(ProbeNearbyFloor(10, 2, [](float) { return 12.0f; }));
+    EXPECT_TRUE(ProbeNearbyFloor(10, 2, [](float) { return 8.0f; }));
+    EXPECT_FALSE(ProbeNearbyFloor(10, 2, [](float) { return 12.01f; }));
+    EXPECT_FALSE(ProbeNearbyFloor(10, 2, [](float) { return 7.99f; }));
+    EXPECT_FALSE(ProbeNearbyFloor(10, 5, [](float) { return 13.0f; })); // Above the ray origin.
+    EXPECT_FALSE(ProbeNearbyFloor(10, 5, [](float) { return -100000.0f; }));
+    EXPECT_FALSE(ProbeNearbyFloor(10, 5, [](float) { return std::numeric_limits<float>::infinity(); }));
+    EXPECT_FALSE(ProbeNearbyFloor(std::numeric_limits<float>::quiet_NaN(), 5, downwardRay));
+    EXPECT_FALSE(ProbeNearbyFloor(10, 0, downwardRay));
+    EXPECT_FALSE(ProbeNearbyFloor(10, 2, {}));
+}

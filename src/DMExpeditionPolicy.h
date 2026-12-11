@@ -4,6 +4,8 @@
 
 #include <array>
 #include <cstdint>
+#include <functional>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -116,6 +118,11 @@ ModelExtent OriginCenteredExtent(std::array<float, 6> const& box);
 // Return zero when metadata is unusable or the model cannot fit at a usable scale.
 float FitActorScale(float currentScale, float currentHeight, float currentWidth,
                     float roomHeight, float roomWidth, float desiredHeight, float maximumScale = 2.0f);
+
+// Source anchors can round just below collision triangles. Query from bounded headroom,
+// but accept only a nearby verified floor; never substitute an unchecked source Z.
+std::optional<float> ProbeNearbyFloor(float sourceZ, float maximumDelta,
+    std::function<float(float)> const& queryHeight);
 
 struct RoomSlot
 {

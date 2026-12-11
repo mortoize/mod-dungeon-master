@@ -247,6 +247,23 @@ float FitActorScale(float scale, float height, float width, float roomHeight, fl
     return result >= 0.025f ? result : 0;
 }
 
+std::optional<float> ProbeNearbyFloor(float sourceZ, float maximumDelta,
+    std::function<float(float)> const& queryHeight)
+{
+    if (!std::isfinite(sourceZ) || !std::isfinite(maximumDelta) || maximumDelta <= 0 || !queryHeight)
+        return std::nullopt;
+
+    float origin = sourceZ + 2.0f;
+    if (!std::isfinite(origin))
+        return std::nullopt;
+
+    float floor = queryHeight(origin);
+    if (!std::isfinite(floor) || floor > origin || std::abs(floor - sourceZ) > maximumDelta)
+        return std::nullopt;
+
+    return floor;
+}
+
 std::vector<uint32_t> ChooseBossSlots(std::vector<RoomSlot> const& slots, uint32_t count, float separation)
 {
     std::vector<uint32_t> order;

@@ -926,15 +926,20 @@ bool DungeonMasterMgr::StartDungeon(Session* session, std::string* failure)
                 created ? created->GetId() : 0, created ? created->GetInstanceId() : 0, owner ? 1 : 0));
 
     map->LoadGrid(session->EntrancePos.GetPositionX(), session->EntrancePos.GetPositionY());
-    float entranceFloor = map->GetHeight(session->EntrancePos);
-    if (!std::isfinite(entranceFloor) || entranceFloor <= INVALID_HEIGHT
-        || std::abs(entranceFloor - session->EntrancePos.GetPositionZ()) > 5)
+    float measuredFloor = INVALID_HEIGHT;
+    auto entranceFloor = Expedition::ProbeNearbyFloor(session->EntrancePos.GetPositionZ(), 5, [&](float origin)
+    {
+        measuredFloor = map->GetHeight(session->EntrancePos.GetPositionX(), session->EntrancePos.GetPositionY(), origin);
+        return measuredFloor;
+    });
+    if (!entranceFloor || *entranceFloor <= INVALID_HEIGHT)
         return reject("entrance-floor", "The entrance has no verified safe floor.",
             Acore::StringFormat("position={},{},{} floor={} collisionTree={}",
                 session->EntrancePos.GetPositionX(), session->EntrancePos.GetPositionY(),
-                session->EntrancePos.GetPositionZ(), entranceFloor,
+                session->EntrancePos.GetPositionZ(), measuredFloor,
                 map->GetMapCollisionData().GetStaticTreeSharedPtr() ? 1 : 0));
 
+    session->EntrancePos.m_positionZ = *entranceFloor;
     PopulateDungeon(session, map);
     if (session->State == SessionState::Failed || session->TotalBosses != session->Encounters.size())
         return reject("population", "The complete encounter roster could not be prepared.",
@@ -1465,11 +1470,14 @@ bool DungeonMasterMgr::SpawnPlannedActor(Session& session, SpawnedCreature& acto
             float angle = float(attempt - 4) * float(M_PI) / 2;
             alternative.m_positionX += std::cos(angle) * 2;
             alternative.m_positionY += std::sin(angle) * 2;
-            float floor = map->GetHeight(alternative);
-            if (!std::isfinite(floor) || std::abs(floor - alternative.GetPositionZ()) > 2)
+            auto floor = Expedition::ProbeNearbyFloor(alternative.GetPositionZ(), 2, [&](float origin)
+            {
+                return map->GetHeight(alternative.GetPositionX(), alternative.GetPositionY(), origin);
+            });
+            if (!floor || *floor <= INVALID_HEIGHT)
                 continue;
 
-            alternative.m_positionZ = floor;
+            alternative.m_positionZ = *floor;
             creature->NearTeleportTo(alternative.GetPositionX(), alternative.GetPositionY(),
                 alternative.GetPositionZ(), alternative.GetOrientation());
             creature = map->GetCreature(guid);

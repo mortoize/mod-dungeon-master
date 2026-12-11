@@ -611,11 +611,19 @@ bool FitGeneratedCreature(Creature* creature, bool boss)
             point.m_positionX += std::cos(angle) * radius;
             point.m_positionY += std::sin(angle) * radius;
         }
-        float ground = creature->GetMap()->GetHeight(point);
+        auto ground = Expedition::ProbeNearbyFloor(point.GetPositionZ(), 2, [&](float origin)
+        {
+            return creature->GetMap()->GetHeight(point.GetPositionX(), point.GetPositionY(), origin);
+        });
         Expedition::GeometrySample measured;
-        measured.ValidFloor = std::isfinite(ground) && ground > INVALID_HEIGHT;
-        measured.GroundDelta = ground - creature->GetPositionZ();
-        point.m_positionZ = ground;
+        measured.ValidFloor = ground && *ground > INVALID_HEIGHT;
+        if (!measured.ValidFloor)
+        {
+            envelope.push_back(measured);
+            continue;
+        }
+        measured.GroundDelta = *ground - creature->GetPositionZ();
+        point.m_positionZ = *ground;
         measured.Height = ClearanceFrom(creature, point, 0, 0, 30, .3f);
         float radius = 30;
         for (float altitude : {.5f, std::min(measured.Height * .8f, boss ? settings.LargeBossHeight : settings.TrashHeight)})
