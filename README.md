@@ -274,3 +274,9 @@ https://ko-fi.com/trauntrow
 ## License
 
 AGPL 3.0 — see [LICENSE](LICENSE).
+
+## Random Expeditions research and roadmap
+
+The [complete research and next-iteration roadmap](docs/expeditions/README.md) records the planned dungeon/raid,
+phased boss AI, environment, interface and reward changes. Proposed features are marked as design work; this
+documentation update does not implement them.
