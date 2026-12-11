@@ -343,12 +343,13 @@ std::vector<MapProfile> BuildMapProfiles()
             layout.EntranceSource = "world.areatrigger_teleport(ID=442)";
             layout.Status = MapSupport::Adapted;
             layout.Reason = "";
-            layout.Encounters.push_back({434, 7355, "Tuten'kash", 2487.94f, 804.222f, 43.1073f, 1.69297f, "world.creature_summon_groups(summoner=148917,group=3,entry=7355)", true, {}, {}});
+            layout.Encounters.push_back({434, 7355, "Tuten'kash", 2487.94f, 804.222f, 43.1073f, 1.69297f, "world.creature_summon_groups(summoner=148917,group=3,entry=7355)", true, {}, {148917}});
             layout.Encounters.push_back({435, 7357, "Mordresh Fire Eye", 2466.62f, 671.443f, 63.4694f, 5.55015f, "world.creature(map=129,id=7357)", false, {}, {}});
             layout.Encounters.push_back({436, 8567, "Glutton", 2468.71f, 1006.83f, 23.7573f, 6.11095f, "world.creature(map=129,id=8567)", false, {}, {}});
             layout.Encounters.push_back({437, 7358, "Amnennar the Coldbringer", 2403.37f, 960.93f, 55.1437f, 2.33874f, "world.creature(map=129,id=7358)", false, {}, {}});
             profile.Layouts.push_back(std::move(layout));
         }
+        profile.Interactions.push_back({148917, 0, 0, 0, 0, "The final gong awakens this expedition's guardian.", "world.smart_scripts148917 + creature_summon_groups148917 groups1/2/3", false});
         profile.EnvironmentHelpers = {};
         profile.UtilityChests = {};
         profiles.push_back(std::move(profile));
@@ -854,7 +855,7 @@ std::vector<MapProfile> BuildMapProfiles()
             layout.Encounters.push_back({343, 11490, "Zevrim Thornhoof", -34.983f, -448.0f, -37.8785f, 0.191986f, "world.creature(map=429,id=11490)", false, {}, {}});
             layout.Encounters.push_back({344, 13280, "Hydrospawn", 4.57887f, -438.407f, -59.954f, 0.0f, "world.creature(map=429,id=13280)", false, {}, {}});
             layout.Encounters.push_back({345, 14327, "Lethtendris", -5.45062f, -441.126f, 16.4179f, 0.531164f, "world.creature(map=429,id=14327)", false, {}, {}});
-            layout.Encounters.push_back({346, 11492, "Alzzin the Wildshaper", 274.844f, -427.251f, -119.962f, 0.970313f, "world.creature(map=429,id=11492)", false, {}, {}});
+            layout.Encounters.push_back({346, 11492, "Alzzin the Wildshaper", 274.844f, -427.251f, -119.962f, 0.970313f, "world.creature(map=429,id=11492)", false, {343}, {176907}});
             profile.Layouts.push_back(std::move(layout));
         }
         {
@@ -897,8 +898,12 @@ std::vector<MapProfile> BuildMapProfiles()
             layout.Encounters.push_back({368, 11501, "King Gordok", 828.074f, 480.751f, 37.318f, 3.184f, "world.creature(map=429,id=11501)", false, {}, {}});
             profile.Layouts.push_back(std::move(layout));
         }
+        profile.Gates.push_back({176907, GateKind::Interaction, {}, {176907}, "world.smart_scripts14241 timed event, condition22/176907; native Ironbark passage adapted to the door ward"});
+        profile.Gates.push_back({177220, GateKind::Passage, {346}, {}, "world.smart_scripts177220; Alzzin-completion exit"});
+        profile.Gates.push_back({177217, GateKind::Passage, {362}, {}, "world.creature_loot_template14326 guarantees18268; generated Mol'dar completion unlocks the same inner door"});
+        profile.Interactions.push_back({176907, 0, 343, 0, 0, "Ironbark's ward has faded. The conservatory passage opens.", "world.smart_scripts14241 + instance_dire_maul.cpp TYPE_EAST_WING_PROGRESS", false});
         profile.EnvironmentHelpers = {};
-        profile.UtilityChests = {};
+        profile.UtilityChests = {179516}; // Fengus's Chest: native loot16523 contains only courtyard key18266.
         profiles.push_back(std::move(profile));
     }
     {
@@ -2577,7 +2582,7 @@ std::vector<MapProfile> BuildMapProfiles()
         }
         profile.Gates.push_back({201885, GateKind::Passage, {834, 836}, {}, "instance_pit_of_saron.cpp:225 GO_ICE_WALL"});
         profile.Gates.push_back({201848, GateKind::Passage, {838}, {}, "pit_of_saron.cpp:1255 POINT_OPEN_PORTCULLIS"});
-        profile.EnvironmentHelpers = {};
+        profile.EnvironmentHelpers = {36848, 36847};
         profile.UtilityChests = {};
         profiles.push_back(std::move(profile));
     }

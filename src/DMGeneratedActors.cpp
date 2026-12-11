@@ -4,7 +4,9 @@
 #include "DBCStores.h"
 #include "DMConfig.h"
 #include "DMEncounterAI.h"
+#include "DMEnvironmentDirector.h"
 #include "DMExpeditionRuntime.h"
+#include "DMPitEnvironment.h"
 #include "DungeonMasterMgr.h"
 #include "GameObject.h"
 #include "GameObjectAI.h"
@@ -148,8 +150,7 @@ public:
             object->SetGameObjectFlag(GO_FLAG_NOT_SELECTABLE);
             return;
         }
-        if (auto open = _environment->GateOpen(object->GetEntry()))
-            HandleGameObject(ObjectGuid::Empty, *open, object);
+        ApplyObjectState(object);
     }
     bool SetBossState(uint32 id, EncounterState state) override
     {
@@ -177,11 +178,32 @@ public:
             return true;
 
         auto policy = _environment->ObjectPolicy(object->GetEntry(), object->GetGoType());
-        if (policy == Expedition::EnvironmentObject::BlockReward || policy == Expedition::EnvironmentObject::Gate)
+        if (policy == Expedition::EnvironmentObject::BlockReward)
             return true;
+
+        if (policy == Expedition::EnvironmentObject::Gate)
+            return !player->IsAlive() || player->IsBeingTeleported()
+                || !Expedition::AllowsNativePortalUse(instance->GetId(), object->GetEntry(),
+                    _environment->GateOpen(object->GetEntry()).value_or(false),
+                    player->IsInCombat() || IsEncounterInProgress());
 
         if (policy != Expedition::EnvironmentObject::Interaction)
             return false;
+
+        if (instance->GetId() == 129 && object->GetEntry() == 148917)
+        {
+            auto action = _gong.Activate(player->IsInCombat() || IsEncounterInProgress());
+            if (action == Expedition::GongAction::Denied)
+            {
+                ChatHandler(player->GetSession()).SendSysMessage("Defeat the gong's current challengers before sounding it again.");
+                return true;
+            }
+            if (action != Expedition::GongAction::Guardian)
+            {
+                SpawnGongWave(player, object);
+                return true;
+            }
+        }
 
         auto profile = Expedition::FindMapProfile(instance->GetId());
         uint32 required = 0;
@@ -204,6 +226,7 @@ public:
             player->DestroyItemCount(result.ConsumeItem, 1, true);
 
         object->SetGoState(GO_STATE_ACTIVE);
+        ArmGundrakBridge();
         Session* session = sDungeonMasterMgr->GetSessionByInstance(instance->GetInstanceId());
         if (result.WaveSize && (!session || !result.WaveEntry))
         {
@@ -253,12 +276,16 @@ public:
         if (found != _eventActors.end())
         {
             _environment->EventActorDied(found->second);
+            if (instance->GetId() == 129 && (found->second == 595669 || found->second == 595670))
+                _gong.ActorDied(uint8(found->second - 595668));
+
             _eventActors.erase(found);
             RefreshGates();
         }
     }
     void Update(uint32 diff) override
     {
+        scheduler.Update(diff);
         _updateTimer += diff;
         if (_updateTimer < 1000)
             return;
@@ -275,6 +302,7 @@ public:
                 actor->DespawnOrUnsummon();
         }
         _eventActors.clear();
+        _gong.Reset();
         RefreshGates();
     }
     bool IsEncounterInProgress() const override
@@ -306,6 +334,92 @@ public:
         SaveToDB();
     }
 private:
+    void ApplyObjectState(GameObject* object)
+    {
+        if (auto open = _environment->GateOpen(object->GetEntry()))
+        {
+            auto special = Expedition::SpecialDeviceState(instance->GetId(), object->GetEntry(), *open,
+                [this](uint32 entry) { return _environment->InteractionComplete(entry); }, _gundrakLowered);
+            if (special)
+                object->SetGoState(GOState(*special));
+            else
+                HandleGameObject(ObjectGuid::Empty, *open, object);
+
+            if (*open)
+                object->RemoveGameObjectFlag(GO_FLAG_NOT_SELECTABLE);
+        }
+        if (instance->GetId() == 129 && object->GetEntry() == 148917)
+        {
+            if (_gong.Remaining() || _gong.GuardianReleased())
+                object->SetGameObjectFlag(GO_FLAG_NOT_SELECTABLE);
+            else
+            {
+                object->RemoveGameObjectFlag(GO_FLAG_NOT_SELECTABLE);
+                object->SetGoState(GO_STATE_READY);
+            }
+        }
+        if (_gundrakArmed && instance->GetId() == 604 && object->GetEntry() == 192633
+            && object->AI() && _gundrakCollisionSignalled.insert(object->GetGUID()).second)
+            object->AI()->SetData(0, 1);
+    }
+    void ArmGundrakBridge()
+    {
+        if (instance->GetId() != 604 || _gundrakArmed
+            || !_environment->GateOpen(192633).value_or(false))
+            return;
+
+        _gundrakArmed = true;
+        // Native instance_gundrak.cpp lowers the statues/collision after5s.
+        // Keep its collision SmartAI signal; generated combat actors replace the old rhino patrols.
+        scheduler.Schedule(5s, [this](TaskContext)
+        {
+            Session* session = sDungeonMasterMgr->GetSessionByInstance(instance->GetInstanceId());
+            if (!session || !PublicEncounter::IsCustomEncounterMode(instance->GetId(), instance->GetInstanceId()))
+                return;
+
+            _gundrakLowered = true;
+            RefreshGates();
+        });
+    }
+    void SpawnGongWave(Player* player, GameObject* gong)
+    {
+        Session* session = sDungeonMasterMgr->GetSessionByInstance(instance->GetInstanceId());
+        if (!session)
+        {
+            _gong.Reset();
+            return;
+        }
+        uint32 event = 595668 + _gong.Wave();
+        gong->SetGameObjectFlag(GO_FLAG_NOT_SELECTABLE);
+        for (auto const& spawn : Expedition::RazorfenGongWave(_gong.Wave()))
+        {
+            Position point(spawn.X, spawn.Y, spawn.Z, spawn.O);
+            Creature* creature = HasUsableGeneratedModel(spawn.Entry) ? instance->SummonCreature(spawn.Entry, point) : nullptr;
+            if (!creature)
+            {
+                session->State = SessionState::Failed;
+                session->EndTime = GameTime::GetGameTime().count();
+                return;
+            }
+            ObjectGuid guid = creature->GetGUID();
+            _eventActors[guid] = event;
+            NormalizeGeneratedCombatActor(creature);
+            if (!sDungeonMasterMgr->ScaleSummonedCreature(creature, session, (uint64(event) << 32) | _eventActors.size()))
+            {
+                session->State = SessionState::Failed;
+                session->EndTime = GameTime::GetGameTime().count();
+                return;
+            }
+            creature = instance->GetCreature(guid);
+            if (creature)
+            {
+                creature->AIM_Initialize(CreateGeneratedTrashAI(creature));
+                if (Creature* actor = instance->GetCreature(guid))
+                    actor->AI()->AttackStart(player);
+            }
+        }
+        ChatHandler(player->GetSession()).SendSysMessage("The gong's challengers emerge. Defeat the entire wave before sounding it again.");
+    }
     void RefreshGates()
     {
         if (!_environment)
@@ -313,12 +427,7 @@ private:
 
         for (auto const& pair : instance->GetGameObjectBySpawnIdStore())
             if (GameObject* object = pair.second)
-                if (auto open = _environment->GateOpen(object->GetEntry()))
-                {
-                    HandleGameObject(ObjectGuid::Empty, *open, object);
-                    if (*open)
-                        object->RemoveGameObjectFlag(GO_FLAG_NOT_SELECTABLE);
-                }
+                ApplyObjectState(object);
     }
     void ArmLease()
     {
@@ -331,25 +440,34 @@ private:
     std::unique_ptr<Expedition::EnvironmentDirector> _environment;
     std::vector<Expedition::EncounterAnchor> _encounters;
     std::unordered_map<ObjectGuid, uint32> _eventActors;
+    Expedition::RazorfenGongDirector _gong;
+    std::unordered_set<ObjectGuid> _gundrakCollisionSignalled;
     uint32 _updateTimer = 0;
     bool _leaseArmed = false;
+    bool _gundrakArmed = false;
+    bool _gundrakLowered = false;
 };
 
 class ExpeditionMapScript : public AllMapScript
 {
 public:
     ExpeditionMapScript() : AllMapScript("dm_expedition_map") { }
-    void OnBeforeCreateInstanceScript(InstanceMap* map, InstanceScript** script, bool,
+    void OnBeforeCreateInstanceScript(InstanceMap* map, InstanceScript** script, bool load,
                                       std::string data, uint32) override
     {
         if (IsExpeditionInstance(map->GetInstanceId()) || data.rfind("DMX ", 0) == 0)
         {
             ReserveExpeditionInstance(map->GetInstanceId());
             *script = new ExpeditionInstanceScript(map);
+            // A reserved instance has a saved row before its first map is built.
+            // Core skips Initialize for hook-provided scripts on this load path.
+            if (load)
+                (*script)->Initialize();
         }
     }
     void OnDestroyInstance(MapInstanced*, Map* map) override
     {
+        ResetPitEnvironment(map->GetId(), map->GetInstanceId());
         PublicEncounter::SetCustomEncounterMode(map->GetId(), map->GetInstanceId(), false);
         ReleaseExpeditionInstance(map->GetInstanceId());
     }
@@ -367,6 +485,9 @@ public:
         auto profile = Expedition::FindMapProfile(object->GetMapId());
         if (!profile)
             return new GameObjectAI(object);
+
+        if (Expedition::PreserveEnvironmentAI(object->GetMapId(), object->GetEntry()))
+            return nullptr;
 
         bool owned = std::any_of(profile->Gates.begin(), profile->Gates.end(), [object](auto const& gate)
             { return gate.ObjectEntry == object->GetEntry(); })
@@ -394,6 +515,9 @@ public:
     {
         if (!IsExpeditionInstance(creature->GetInstanceId()))
             return nullptr;
+
+        if (CreatureAI* helper = CreatePitEnvironmentAI(creature))
+            return helper;
 
         if (creature->GetSpawnId())
             return Expedition::IsEnvironmentHelper(creature->GetMapId(), creature->GetEntry())

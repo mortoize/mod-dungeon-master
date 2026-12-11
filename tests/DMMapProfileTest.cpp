@@ -1,9 +1,9 @@
 /* mod-dungeon-master — map/environment/geometry regressions, AGPL v3 */
+#include "DMEnvironmentDirector.h"
 #include "DMMapProfile.h"
 
-#include <gtest/gtest.h>
-
 #include <algorithm>
+#include <gtest/gtest.h>
 #include <set>
 #include <unordered_map>
 
@@ -20,6 +20,115 @@ EncounterAnchor const& Anchor(uint32_t mapId, uint32_t entry)
                 return anchor;
 
     throw std::out_of_range("Missing test arena");
+}
+
+TEST(DMEnvironmentDirector, GundrakUsesAlternativeStatueCollisionStatesAndRetainsOnlyCollisionAI)
+{
+    std::set<uint32_t> used;
+    auto complete = [&](uint32_t altar) { return used.count(altar); };
+    EXPECT_EQ(SpecialDeviceState(604, 192564, false, complete, false), DeviceState::Active);
+    used.insert(192518);
+    EXPECT_EQ(SpecialDeviceState(604, 192564, false, complete, false), DeviceState::Ready);
+    EXPECT_EQ(SpecialDeviceState(604, 192565, false, complete, false), DeviceState::Active);
+    used.insert(192519);
+    used.insert(192520);
+    for (uint32_t entry : {192564u,192565u,192566u,192567u,192633u})
+        EXPECT_EQ(SpecialDeviceState(604, entry, true, complete, true), DeviceState::Alternative);
+
+    EXPECT_EQ(SpecialDeviceState(604, 193188, true, complete, true), DeviceState::Ready);
+    EXPECT_FALSE(SpecialDeviceState(36, 192633, true, complete, true));
+    EXPECT_FALSE(SpecialDeviceState(604, 999, true, complete, true));
+    EXPECT_TRUE(PreserveEnvironmentAI(604, 192633));
+    EXPECT_FALSE(PreserveEnvironmentAI(604, 193188));
+    EXPECT_FALSE(PreserveEnvironmentAI(36, 192633));
+}
+
+TEST(DMEnvironmentDirector, UnlockedNaxxPortalRetainsNativeUseButNeverDuringCombat)
+{
+    for (uint32_t entry = 181575; entry <= 181578; ++entry)
+    {
+        EXPECT_TRUE(IsNativeExpeditionPortal(533, entry));
+        EXPECT_FALSE(AllowsNativePortalUse(533, entry, false, false));
+        EXPECT_FALSE(AllowsNativePortalUse(533, entry, true, true));
+        EXPECT_TRUE(AllowsNativePortalUse(533, entry, true, false));
+    }
+    EXPECT_FALSE(AllowsNativePortalUse(533, 181574, true, false));
+    EXPECT_FALSE(AllowsNativePortalUse(533, 181579, true, false));
+    EXPECT_FALSE(AllowsNativePortalUse(36, 181575, true, false));
+    EXPECT_FALSE(AllowsNativePortalUse(576, 188526, true, false));
+}
+
+TEST(DMEnvironmentDirector, RazorfenGongRequiresBothOwnedWavesBeforeReleasingExactlyOneGuardian)
+{
+    RazorfenGongDirector gong;
+    EXPECT_EQ(gong.Activate(true), GongAction::Denied);
+    EXPECT_EQ(gong.Activate(false), GongAction::FirstWave);
+    EXPECT_EQ(gong.Remaining(), 10u);
+    EXPECT_EQ(gong.Activate(false), GongAction::Denied);
+    for (uint32_t death = 0; death < 9; ++death)
+        gong.ActorDied(1);
+
+    EXPECT_EQ(gong.Activate(false), GongAction::Denied);
+    gong.ActorDied(1);
+    EXPECT_EQ(gong.Activate(false), GongAction::SecondWave);
+    gong.ActorDied(1); // A late first-wave notification cannot decrement the second wave.
+    EXPECT_EQ(gong.Remaining(), 4u);
+    for (uint32_t death = 0; death < 4; ++death)
+        gong.ActorDied(2);
+
+    EXPECT_EQ(gong.Activate(false), GongAction::Guardian);
+    EXPECT_TRUE(gong.GuardianReleased());
+    EXPECT_EQ(gong.Activate(false), GongAction::Denied);
+    gong.Reset();
+    EXPECT_EQ(gong.Wave(), 0u);
+    EXPECT_EQ(gong.Remaining(), 0u);
+    EXPECT_FALSE(gong.GuardianReleased());
+    EXPECT_EQ(gong.Activate(false), GongAction::FirstWave);
+    ASSERT_EQ(RazorfenGongWave(1).size(), 10u);
+    ASSERT_EQ(RazorfenGongWave(2).size(), 4u);
+    EXPECT_TRUE(RazorfenGongWave(0).empty());
+    EXPECT_TRUE(RazorfenGongWave(3).empty()); // The third gong uses the planned boss, not a second native boss.
+    EXPECT_TRUE(std::all_of(RazorfenGongWave(1).begin(), RazorfenGongWave(1).end(),
+        [](auto const& spawn) { return spawn.Entry == 7349; }));
+    EXPECT_TRUE(std::all_of(RazorfenGongWave(2).begin(), RazorfenGongWave(2).end(),
+        [](auto const& spawn) { return spawn.Entry == 7351; }));
+}
+
+TEST(DMEnvironmentDirector, DireMaulUtilityPassagesFollowGuardianStateAndWestRemainsClosed)
+{
+    auto profile = FindMapProfile(429);
+    ASSERT_TRUE(profile);
+    auto east = FindMapLayout(*profile, 1);
+    auto west = FindMapLayout(*profile, 2);
+    auto north = FindMapLayout(*profile, 3);
+    ASSERT_TRUE(east && west && north);
+    EXPECT_EQ(west->Status, MapSupport::SourceProfiled);
+    for (uint64_t seed = 0; seed < 100; ++seed)
+    {
+        auto selected = ChooseMapLayout(*profile, seed);
+        ASSERT_TRUE(selected);
+        EXPECT_NE(selected->Id, west->Id);
+    }
+
+    std::unordered_map<uint32_t, EncounterStatus> states;
+    EnvironmentDirector director(*profile, *east, [&](uint32_t encounter) { return states[encounter]; });
+    EXPECT_FALSE(director.UseObject(176907).Allowed);
+    states[343] = EncounterStatus::Done;
+    EXPECT_FALSE(director.UseObject(176907, false, true).Allowed);
+    EXPECT_TRUE(director.UseObject(176907).Changed);
+    EXPECT_TRUE(*director.GateOpen(176907));
+    EXPECT_TRUE(director.EncounterAvailable(346));
+    EXPECT_EQ(SpecialDeviceState(429, 176907, true, {}, false), DeviceState::Alternative);
+    EXPECT_FALSE(*director.GateOpen(177220));
+    states[346] = EncounterStatus::Done;
+    EXPECT_TRUE(*director.GateOpen(177220));
+
+    EnvironmentDirector northern(*profile, *north, [&](uint32_t encounter) { return states[encounter]; });
+    EXPECT_EQ(northern.ObjectPolicy(179516, 3), EnvironmentObject::UtilityChest);
+    EXPECT_EQ(northern.ObjectPolicy(179564, 3), EnvironmentObject::BlockReward);
+    EXPECT_FALSE(*northern.GateOpen(177217));
+    states[362] = EncounterStatus::Done;
+    EXPECT_TRUE(*northern.GateOpen(177217));
 }
 }
 
