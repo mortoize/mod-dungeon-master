@@ -2,6 +2,8 @@
 #include "DMMapProfile.h"
 #include "DMExpeditionPolicy.h"
 #include <algorithm>
+#include <array>
+#include <cmath>
 #include <gtest/gtest.h>
 
 using namespace DungeonMaster::Expedition;
@@ -58,4 +60,49 @@ TEST(DMGroundAnchor, IntroAndFloatingAnchorsUseCombatFloorsWhileUnadaptedSwimmin
     ASSERT_TRUE(maraudon);
     EXPECT_EQ(maraudon->Status, MapSupport::SourceProfiled);
     EXPECT_FALSE(ChooseMapLayout(*maraudon, 42));
+}
+
+TEST(DMGroundAnchor, MaexxnaUsesVerifiedOpenRoomWhileAllRejectedDragonBodiesRemainStrictlyMeasured)
+{
+    auto profile = FindMapProfile(533);
+    ASSERT_TRUE(profile);
+    ASSERT_EQ(profile->Layouts.size(), 1u);
+    auto const& encounters = profile->Layouts[0].Encounters;
+    ASSERT_EQ(encounters.size(), 15u);
+    auto arena = std::find_if(encounters.begin(), encounters.end(), [](auto const& anchor)
+        { return anchor.EncounterId == 680; });
+    ASSERT_NE(arena, encounters.end());
+    EXPECT_EQ(arena->NativeEntry, 15952u);
+    EXPECT_NEAR(arena->X, 3522.2587f, .001f);
+    EXPECT_NEAR(arena->Y, -3882.1697f, .001f);
+    EXPECT_NEAR(arena->Z, 294.541046f, .001f);
+    EXPECT_NE(arena->Source.find("CircleBoundary"), std::string::npos);
+    // The point stays well within the native source room boundary (radius98.3),
+    // rather than moving the encounter onto another floor or into a different wing.
+    EXPECT_LT(std::hypot(arena->X - 3502.2587f, arena->Y + 3892.1697f), 25);
+
+    struct Body { uint32_t Entry; float Height; float Width; };
+    std::array<Body, 8> const rejected = {{{11583, 28.905356f, 88.064238f},
+        {12017, 8.737808f, 17.412148f}, {14601, 15.682975f, 31.404809f},
+        {15689, 26.014820f, 80.600483f}, {28860, 26.406845f, 80.411205f},
+        {30451, 18.095742f, 36.236320f}, {30452, 18.095742f, 36.236320f},
+        {36789, 29.340940f, 89.345785f}}};
+    GeometrySettings settings;
+    settings.NarrowBossHeight *= .85f;
+    settings.MediumBossHeight *= .85f;
+    settings.LargeBossHeight *= .85f;
+    // Independent VMAP/terrain measurements cover all33 points of a1.718m
+    // movement circle: these conservative extrema retain the exact fit contract.
+    std::vector<GeometrySample> const measured(33, {30, 16.4755f, .139f, true});
+    for (auto const& body : rejected)
+    {
+        SCOPED_TRACE(body.Entry);
+        EXPECT_FALSE(FitArenaModel(body.Height, body.Width, 1, 1, 1.7713f, true,
+            {{30, 2.7345f, 0, true}}, settings).Fits());
+        auto fit = FitArenaModel(body.Height, body.Width, 1, 1, 12.493f, true, measured, settings);
+        ASSERT_TRUE(fit.Fits());
+        EXPECT_GE(fit.Scale, settings.MinimumScale);
+        EXPECT_GE(fit.FinalHeight, fit.DesiredHeight * .55f);
+        EXPECT_LE(body.Width * fit.Scale, 16.4755f * settings.WidthMargin + .0001f);
+    }
 }

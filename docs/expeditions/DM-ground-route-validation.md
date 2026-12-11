@@ -44,3 +44,24 @@ The local Smite plank is a concrete fallback case: the broad entry642/display126
 Boss appearance sources are now independent of the destination whitelist. The complete researched non-development dungeon/raid roster supplies eligible templates, including event-spawned and SmartAI bosses; destination support still controls where a party may travel. DBC map type separates dungeon and raid sources, and the same model/role safety filters apply. Raid trash sources cover the researched raid maps rather than only three hardcoded raids. A Deadmines-only test destination therefore retains the full eligible appearance catalog.
 
 Rendered-body geometry explicitly combines DBC collision height/half-width with visual bounds. A template's enlarged gameplay bounding radius is not a rendered-body width: the local Mr. Smite template used 4.86 while its actual model bound is about 3.308 m. The selected actor's bounding radius is normalized from its final body and restored proportionally after scale changes and frozen respawns. Collision and readable-height checks remain unchanged. Shared legacy/roguelike session creation also requires the durable reward service before reserving or starting a run.
+
+
+A later Raid25.Heroic start exposed Maexxna's rear reset pocket as an unsuitable generated arena. The runtime
+width2.7345m matches the offline2.7381m witness; all eight Dragonkin templates were correctly rejected there.
+This was a room-position problem, so the geometry minimums, readable-height rule, eight-template bound and
+complete fifteen-encounter roster remain unchanged.
+
+The generated Maexxna arena now uses the native `instance_naxxramas.cpp` CircleBoundary center plus(20,10):
+(3522.2587,-3882.1697), with the independently verified VMAP/terrain floor294.541046. It is22.36m from the native
+room center and remains inside the same source room. The old reset→new center path is a complete four-polygon,
+41.91m ground path; the native IsInRoom center→new center is four polygons/36.73m. The preceding Faerlina route
+still uses the existing bot-safe ground/water approach (103 polygons/821.06m), rather than inventing a blocked
+straight ground edge. The original DB/native reset position is retained in the JSON provenance and is unchanged
+for ordinary Naxxramas.
+
+The new static arena radius is12.493m. Full33-point independently measured circles have no invalid floors and
+at most0.577m floor variation. Compact Dragonkin bodies already fit a6.871m movement circle; all eight actual
+SQL/DBC rejected body fixtures fit an independently measured1.718m circle with at least16.4755m width and30m
+upward clearance, retaining readable final heights. The existing per-run dynamic collision preflight remains
+mandatory and freezes its final model/position/shape; this static proof does not certify HD models or combat
+balance. No general search radius or collision tolerance was relaxed.

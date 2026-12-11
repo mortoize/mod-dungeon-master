@@ -4638,14 +4638,20 @@
               "entry": 15952,
               "name": "Maexxna",
               "xyz": [
+                3522.2587,
+                -3882.1697,
+                294.541046,
+                1.91986
+              ],
+              "source": "instance_naxxramas.cpp Maexxna CircleBoundary center+(20,10); verified same-room VMAP/terrain combat floor and v20 ground route",
+              "event": false,
+              "prerequisites": [],
+              "original_reset_spawn": [
                 3511.38,
                 -3921.58,
                 299.513,
                 1.91986
-              ],
-              "source": "world.creature(map=533,id=15952)",
-              "event": false,
-              "prerequisites": []
+              ]
             },
             {
               "id": 701,

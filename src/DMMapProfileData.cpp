@@ -1081,7 +1081,7 @@ std::vector<MapProfile> BuildMapProfiles()
             layout.Encounters.push_back({686, 16011, "Loatheb", 2909.0f, -3997.41f, 274.188f, 1.5708f, "world.creature(map=533,id=16011)", false, {}, {}});
             layout.Encounters.push_back({674, 15956, "Anub'Rekhan", 3308.59f, -3476.29f, 287.161f, 3.19395f, "world.creature(map=533,id=15956)", false, {}, {}});
             layout.Encounters.push_back({678, 15953, "Grand Widow Faerlina", 3353.25f, -3620.1f, 261.08f, 4.72984f, "world.creature(map=533,id=15953)", false, {}, {}});
-            layout.Encounters.push_back({680, 15952, "Maexxna", 3511.38f, -3921.58f, 299.513f, 1.91986f, "world.creature(map=533,id=15952)", false, {}, {}});
+            layout.Encounters.push_back({680, 15952, "Maexxna", 3522.2587f, -3882.1697f, 294.541046f, 1.91986f, "instance_naxxramas.cpp Maexxna CircleBoundary center+(20,10); verified same-room VMAP/terrain combat floor and v20 ground route", false, {}, {}});
             layout.Encounters.push_back({701, 15928, "Thaddius", 3450.45f, -2931.42f, 312.091f, 5.49779f, "src/server/scripts/Northrend/Naxxramas/boss_thaddius.cpp:165 Stalagg ground platform; offline v20 route verified", true, {}, {}});
             layout.Encounters.push_back({689, 16061, "Instructor Razuvious", 2758.93f, -3107.12f, 267.685f, 3.93846f, "world.creature(map=533,id=16061)", false, {}, {}});
             layout.Encounters.push_back({691, 16060, "Gothik the Harvester", 2705.95f, -3412.45f, 267.688f, 2.19126f, "world.spell_target_position(ID=28026) native live-side combat floor; offline v20 route verified", true, {}, {}});
