@@ -1,6 +1,6 @@
 {
-  "version": 2,
-  "core_commit": "03fe795879c9b076116d7fcbc19499dfc871a48c",
+  "version": 3,
+  "core_commit": "986256d142a1a8f6a3fd99b6693a58471ba541f1",
   "profiles": [
     {
       "id": 33,
@@ -1329,7 +1329,10 @@
               ],
               "source": "world.creature_summon_groups(summoner=148917,group=3,entry=7355)",
               "event": true,
-              "prerequisites": []
+              "prerequisites": [],
+              "requiredinteractions": [
+                148917
+              ]
             },
             {
               "id": 435,
@@ -1384,7 +1387,17 @@
         }
       ],
       "gates": [],
-      "interactions": [],
+      "interactions": [
+        {
+          "entry": 148917,
+          "item": 0,
+          "encounter": 0,
+          "wavesize": 0,
+          "waveentry": 0,
+          "explanation": "The final gong awakens this expedition's guardian.",
+          "source": "world.smart_scripts148917 + creature_summon_groups148917 groups1/2/3"
+        }
+      ],
       "helpers": [],
       "utility": [],
       "status": "Adapted",
@@ -3530,7 +3543,12 @@
               ],
               "source": "world.creature(map=429,id=11492)",
               "event": false,
-              "prerequisites": []
+              "prerequisites": [
+                343
+              ],
+              "requiredinteractions": [
+                176907
+              ]
             }
           ],
           "entrance": [
@@ -3738,10 +3756,50 @@
           ]
         }
       ],
-      "gates": [],
-      "interactions": [],
+      "gates": [
+        {
+          "entry": 176907,
+          "kind": "Interaction",
+          "encounters": [],
+          "interactions": [
+            176907
+          ],
+          "source": "world.smart_scripts14241 timed event, condition22/176907; native Ironbark passage adapted to the door ward"
+        },
+        {
+          "entry": 177220,
+          "kind": "Passage",
+          "encounters": [
+            346
+          ],
+          "interactions": [],
+          "source": "world.smart_scripts177220; Alzzin-completion exit"
+        },
+        {
+          "entry": 177217,
+          "kind": "Passage",
+          "encounters": [
+            362
+          ],
+          "interactions": [],
+          "source": "world.creature_loot_template14326 guarantees18268; generated Mol'dar completion unlocks the same inner door"
+        }
+      ],
+      "interactions": [
+        {
+          "entry": 176907,
+          "item": 0,
+          "encounter": 343,
+          "wavesize": 0,
+          "waveentry": 0,
+          "explanation": "Ironbark's ward has faded. The conservatory passage opens.",
+          "source": "world.smart_scripts14241 + instance_dire_maul.cpp TYPE_EAST_WING_PROGRESS"
+        }
+      ],
       "helpers": [],
-      "utility": [],
+      "utility": [
+        179516
+      ],
       "status": "Adapted",
       "reason": "Source-backed ground arenas and reviewed door/device adapter. Every generated run still requires geometry/route proof."
     },
@@ -9463,7 +9521,7 @@
                 42.0351,
                 0.680678
               ],
-              "required_interactions": [
+              "requiredinteractions": [
                 193093,
                 193094
               ]
@@ -9554,8 +9612,8 @@
           "encounter": 0,
           "wavesize": 0,
           "waveentry": 0,
-          "explanation": "Both prison spheres must be used before this guardian awakens.",
-          "source": "instance_ahnkahet.cpp two prison sphere persistent states"
+          "explanation": "One prison sphere is deactivated. Both spheres must be used before this guardian awakens.",
+          "source": "instance_ahnkahet.cpp DATA_TELDRAM_SPHERE1"
         },
         {
           "entry": 193094,
@@ -9563,8 +9621,8 @@
           "encounter": 0,
           "wavesize": 0,
           "waveentry": 0,
-          "explanation": "Both prison spheres must be used before this guardian awakens.",
-          "source": "instance_ahnkahet.cpp two prison sphere persistent states"
+          "explanation": "One prison sphere is deactivated. Both spheres must be used before this guardian awakens.",
+          "source": "instance_ahnkahet.cpp DATA_TELDRAM_SPHERE2"
         }
       ],
       "helpers": [],
@@ -10339,7 +10397,10 @@
         }
       ],
       "interactions": [],
-      "helpers": [],
+      "helpers": [
+        36848,
+        36847
+      ],
       "utility": [],
       "status": "Adapted",
       "reason": "Source-backed ground arenas and reviewed door/device adapter. Every generated run still requires geometry/route proof."

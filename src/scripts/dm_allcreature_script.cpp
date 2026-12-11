@@ -148,7 +148,7 @@ public:
 
     void OnCreatureAddWorld(Creature* creature) override
     {
-        if (!creature || creature->GetSpawnId() || !creature->IsSummon())
+        if (!creature || creature->GetSpawnId())
             return;
 
         Map* map = creature->GetMap();

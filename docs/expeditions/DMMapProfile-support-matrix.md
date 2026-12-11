@@ -87,3 +87,17 @@ Implementation totals:77 profiles; 37 adapted map profiles, 41 eligible connecte
 See [ground and route validation](DM-ground-route-validation.md) for asset, endpoint, ordinary walking/swimming and native transition evidence. Deadmines7, MoltenCore10 and Naxxramas15 remain complete profiles. Naxx uses canonical encounter-state slots independently of its four physical wing routes; the Sapphiron hub transfer remains an explicit native teleport.
 
 Required VMap model/collision preflight still runs before every teleport. Static Detour proof does not establish opened dynamic gates, transport movement, mechanic combat, latency, or HD-client visuals. Native bridge/elevator edges are separate runtime acceptance checks, not mislabeled missing-navmesh errors.
+
+## Source-backed environment boundaries
+
+The37 adapted profiles remain candidates for per-run proof, not a declaration that all content was played through.
+Gundrak uses native alternative statue/collision states and the collision SmartAI signal; Naxxramas preserves
+native unlocked out-of-combat portal use. Razorfen Downs has an owned two-wave gong adapter before its guardian.
+Dire Maul East/North have explicit passage/key/guardian contracts; West remains researched-only. Pit of Saron
+uses its own scoped tunnel stalker/icicle producer, with native area-trigger activation and immediate teardown.
+Unknown native temporary/custom creatures default to quarantine and no native rewards. Reviewed fire-trigger
+sources retain their hazard behavior. See [the adapter contract](DMEncounter-and-map-adapters.md) for details.
+
+The published JSON evidence is refreshed from the compiled catalog, retaining historical reset-spawn provenance.
+It includes required device prerequisites and the active environment-helper list. The compiled catalog remains
+the runtime selection source; JSON alone cannot enable an unsupported map.
