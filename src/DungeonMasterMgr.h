@@ -11,6 +11,7 @@
 
 #include <map>
 #include <mutex>
+#include <optional>
 #include <unordered_map>
 
 class Player;
@@ -34,11 +35,14 @@ public:
     void LoadFromDB();
 
     // Session lifecycle
-    Session*  CreateSession(Player* leader, uint32 difficultyId, uint32 themeId, uint32 mapId, bool scaleToParty = true);
+    Session*  CreateSession(Player* leader, uint32 difficultyId, uint32 themeId, uint32 mapId, bool scaleToParty = true,
+        DifficultyTier const* difficultySnapshot = nullptr, Theme const* themeSnapshot = nullptr,
+        Expedition::RunRules const* rulesSnapshot = nullptr);
     Session*  GetSession(uint32 sessionId);
     Session*  GetSessionByInstance(uint32 instanceId);
     Session*  GetSessionByPlayer(ObjectGuid playerGuid);
     void      EndSession(uint32 sessionId, bool success);
+    bool HasPendingLootRolls(Session const& session) const;
     void      AbandonSession(uint32 sessionId);
     void      CleanupRoguelikeSession(uint32 sessionId, bool success);
 
@@ -49,25 +53,27 @@ public:
 
     // Session ops
     bool StartDungeon(Session* session);
+    bool ReservePrivateInstance(Session& session, std::string& error);
     bool TeleportPartyIn(Session* session);
     void TeleportPartyOut(Session* session);
     void HandlePlayerDeath(Player* player, Session* session);
     void HandleCreatureDeath(Creature* creature, Session* session);
     void HandleBossDeath(Session* session);
+    void ConfirmEncounterRewards(uint64 runId, uint32 sessionId, uint32 encounter, bool completion);
+    void OnOriginalGroupMemberRemoved(ObjectGuid group, ObjectGuid member);
+    void OnOriginalGroupLeaderChanged(ObjectGuid group, ObjectGuid leader);
     void OnCreatureDeathHook(Creature* creature);
 
     // Dungeon population
     void ClearDungeonCreatures(InstanceMap* map);
-    void OpenAllDoors(InstanceMap* map);
     void PopulateDungeon(Session* session, InstanceMap* map);
 
     // Rewards
-    void DistributeRewards(Session* session);
     void FillCreatureLoot(Creature* creature, Session* session, bool isBoss);
 
     // Cooldowns
     bool   IsOnCooldown(ObjectGuid playerGuid) const;
-    void   SetCooldown(ObjectGuid playerGuid);
+    void   SetCooldown(ObjectGuid playerGuid, std::optional<uint32> seconds = std::nullopt);
     void   ClearCooldown(ObjectGuid playerGuid);
     uint32 GetRemainingCooldown(ObjectGuid playerGuid) const;
 
@@ -99,8 +105,8 @@ public:
     std::string GetSessionStatusString(const Session* session) const;
     uint8       ComputeEffectiveLevel(Player* leader) const;
 
-    void   DistributeRoguelikeRewards(uint32 tier, uint8 effectiveLevel,
-                                       const std::vector<ObjectGuid>& playerGuids);
+    void DistributeRoguelikeRewards(uint32 tier, uint64 rewardRunId, uint32 goldRemaining,
+        std::vector<RoguelikePlayerData> const& participants);
 
     // -----------------------------------------------------------------------
     // Creature level ownership.
@@ -112,6 +118,7 @@ public:
     // which module caused the drift.
     // -----------------------------------------------------------------------
     void RegisterOwnedCreature(ObjectGuid guid, uint8 level, uint32 maxHealth, uint32 instanceId);
+    bool GetOwnedIdentity(ObjectGuid guid, uint32 instanceId, Expedition::ActorIdentity& identity) const;
     bool GetOwnedCreature(ObjectGuid guid, uint32 instanceId, uint8& level, uint32& maxHealth) const;
     void SetOwnedVisual(ObjectGuid guid, uint32 instanceId, Expedition::VisualScaleLimit visual);
     bool GetOwnedVisual(ObjectGuid guid, uint32 instanceId, Expedition::VisualScaleLimit& visual) const;
@@ -120,19 +127,17 @@ public:
     static bool HasOwnedCreatures();
 
     // Level + stat scaling for a creature summoned by a Dungeon Master mob.
-    void ScaleSummonedCreature(Creature* creature, Session* session);
+    bool ScaleSummonedCreature(Creature* creature, Session* session, uint64 visualSeed = 0);
 
 private:
     std::vector<SpawnPoint> GetSpawnPointsForMap(uint32 mapId, uint32 bossCandidates = 0);
-    uint32 SelectCreatureForTheme(const Theme* theme, bool isBoss, const Session* session = nullptr);
-    uint32 SelectDungeonBoss(Theme const* theme, Session const* session = nullptr);
+    uint32 SelectCreatureForTheme(Theme const* theme, bool isBoss, Session const* session = nullptr,
+        Expedition::RandomStream* random = nullptr);
+    uint32 SelectDungeonBoss(Theme const* theme, Session const* session = nullptr,
+        Expedition::RandomStream* random = nullptr);
 
-    void   GiveGoldReward(Player* player, uint32 amount);
-    void   GiveItemReward(Player* player, uint8 rewardLevel, uint8 quality, Session const* session = nullptr);
-    void   MailItemReward(Player* player, uint8 level, uint8 quality,
-                          const std::string& subject, const std::string& body);
-    void   GiveKillXP(Session* session, bool isBoss, bool isElite);
-    uint32 SelectRewardItem(uint8 level, uint8 quality, uint32 playerClass, Session const* session = nullptr);
+    void   EarnEncounterRewards(Session& session, Creature* creature, uint32 encounter, bool completion);
+    uint32 SelectRewardItem(uint8 level, uint8 quality, uint32 playerClass, Session const* session = nullptr, Player const* recipient = nullptr);
     uint32 SelectLootItem(uint8 level, uint8 minQuality, uint8 maxQuality, bool equipmentOnly = false,
                           uint32 playerClass = 0, Session const* session = nullptr);
 
@@ -146,6 +151,9 @@ private:
     void LoadRewardItems();
     void LoadLootPool();
     void CleanupSession(Session& session);
+    void ResolveLootRollTimeout(Session const& session);
+    void ActivatePlannedActors(Session& session, InstanceMap* map);
+    bool SpawnPlannedActor(Session& session, SpawnedCreature& actor, InstanceMap* map);
 
     std::unordered_map<uint32, Session>      _activeSessions;
     std::unordered_map<uint32, uint32>       _instanceToSession;
@@ -170,6 +178,7 @@ private:
 
     struct OwnedCreature
     {
+        Expedition::ActorIdentity Identity;
         uint8  Level      = 0;
         uint32 MaxHealth  = 0;
         Expedition::VisualScaleLimit Visual;

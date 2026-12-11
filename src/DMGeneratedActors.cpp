@@ -1,11 +1,14 @@
 /* mod-dungeon-master — Generated actors and isolated instances, AGPL v3 */
+#include "Chat.h"
 #include "Creature.h"
 #include "DBCStores.h"
 #include "DMConfig.h"
+#include "DMEncounterAI.h"
 #include "DMExpeditionRuntime.h"
 #include "DungeonMasterMgr.h"
 #include "GameObject.h"
 #include "GameObjectAI.h"
+#include "GameTime.h"
 #include "InstanceSaveMgr.h"
 #include "InstanceScript.h"
 #include "Log.h"
@@ -16,6 +19,7 @@
 #include "ObjectMgr.h"
 #include "PassiveAI.h"
 #include "Player.h"
+#include "PublicEncounterHazards.h"
 #include "Random.h"
 #include "ScriptMgr.h"
 #include "ScriptedCreature.h"
@@ -30,7 +34,9 @@
 #include <chrono>
 #include <cmath>
 #include <fstream>
+#include <memory>
 #include <unordered_map>
+#include <unordered_set>
 
 namespace DungeonMaster
 {
@@ -48,251 +54,28 @@ float Clearance(Creature* creature, float dx, float dy, float dz, float altitude
     return std::sqrt((rx-x)*(rx-x) + (ry-y)*(ry-y) + (rz-z)*(rz-z));
 }
 
+float ClearanceFrom(Creature* creature, Position const& position, float dx, float dy, float dz, float altitude)
+{
+    auto const& collision = creature->GetMap()->GetMapCollisionData();
+    float x = position.GetPositionX(), y = position.GetPositionY(), z = position.GetPositionZ() + altitude;
+    float rx = x + dx, ry = y + dy, rz = z + dz;
+    collision.GetStaticTree().GetObjectHitPos(x, y, z, rx, ry, rz, rx, ry, rz, -0.1f);
+    collision.GetDynamicTree().GetObjectHitPos(creature->GetPhaseMask(), x, y, z, rx, ry, rz, rx, ry, rz, -0.1f);
+    return std::sqrt((rx-x)*(rx-x) + (ry-y)*(ry-y) + (rz-z)*(rz-z));
+}
+
 float ArenaMovementRadius(Creature* creature)
 {
-    float height = creature->GetCollisionHeight(), width = creature->GetCollisionWidth();
-    auto display = sCreatureDisplayInfoStore.LookupEntry(creature->GetDisplayId());
-    auto model = display ? sCreatureModelDataStore.LookupEntry(display->ModelId) : nullptr;
-    if (model)
-        if (auto bounds = VisualBounds.find(display->ModelId); bounds != VisualBounds.end())
-        {
-            float factor = creature->GetObjectScale() * model->Scale * display->scale;
-            height = std::max(height, bounds->second[0] * factor);
-            width = std::max(width, bounds->second[1] * factor);
-        }
     float distance = 30;
-    for (uint32 i = 0; i < 16; ++i)
-    {
-        float angle = float(i) * float(M_PI) / 8;
-        distance = std::min(distance, Clearance(creature, std::cos(angle) * 30,
-            std::sin(angle) * 30, 0, height * 0.9f));
-    }
-    return std::clamp(distance * 0.8f - width * 0.5f, 0.1f, 25.0f);
+    for (float altitude : {1.0f, 2.0f})
+        for (uint32 ray = 0; ray < 16; ++ray)
+        {
+            float angle = float(ray) * float(M_PI) / 8;
+            distance = std::min(distance, Clearance(creature, std::cos(angle) * 30,
+                std::sin(angle) * 30, 0, altitude));
+        }
+    return std::clamp(distance * .85f - .5f, .5f, 25.0f);
 }
-
-class ExpeditionAddAI : public ScriptedAI
-{
-public:
-    explicit ExpeditionAddAI(Creature* creature) : ScriptedAI(creature) { }
-    void JustDied(Unit*) override { me->DespawnOrUnsummon(1ms); }
-};
-
-uint64 GeneratedBossSeed(Creature* creature, Session const& session)
-{
-    for (size_t i = 0; i < session.SpawnedCreatures.size(); ++i)
-        if (session.SpawnedCreatures[i].Guid == creature->GetGUID())
-            return session.Seed ^ i;
-
-    return session.Seed ^ session.SpawnedCreatures.size();
-}
-
-class GeneratedBossAI : public ScriptedAI
-{
-public:
-    GeneratedBossAI(Creature* creature, Session const& session)
-        : ScriptedAI(creature), _summons(creature),
-          _profile(Expedition::GenerateBossProfile(GeneratedBossSeed(creature, session),
-              session.RunProfile.Difficulty, session.EffectiveLevel, session.RunProfile.RunMode,
-              Clearance(creature, 0, 0, 14) > 10 && ArenaMovementRadius(creature) > 8)),
-          _leash(ArenaMovementRadius(creature))
-    {
-    }
-
-    void Reset() override
-    {
-        scheduler.CancelAll();
-        _summons.DespawnAll();
-        me->RemoveAllDynObjects();
-        _phase = false;
-        _moving = true;
-        me->SetCombatMovement(true);
-        me->setPowerType(POWER_MANA);
-        me->SetMaxPower(POWER_MANA, 100000);
-        me->SetPower(POWER_MANA, 100000);
-        me->SetWanderDistance(0);
-        me->SetDefaultMovementType(IDLE_MOTION_TYPE);
-        me->RemoveAllAuras();
-    }
-
-    void AttackStart(Unit* target) override
-    {
-        if (!target)
-            return;
-
-        _moving = me->GetHomePosition().GetExactDist2d(target->GetPosition()) <= _leash;
-        me->SetCombatMovement(_moving);
-        ScriptedAI::AttackStart(target);
-    }
-
-    void JustEngagedWith(Unit*) override
-    {
-        scheduler.SetValidator([this] { return !me->HasUnitState(UNIT_STATE_CASTING); });
-        uint32 delay = 3000;
-        for (auto ability : _profile.Abilities)
-        {
-            scheduler.Schedule(std::chrono::milliseconds(delay), [this, ability](TaskContext context)
-            {
-                ExecuteAbility(ability);
-                context.Repeat(std::chrono::milliseconds(_phase ? _profile.IntervalMs * 3 / 4 : _profile.IntervalMs));
-            });
-            delay += 2500;
-        }
-        scheduler.Schedule(1s, [this](TaskContext context)
-        {
-            Unit* victim = me->GetVictim();
-            if (me->GetDistance(me->GetHomePosition()) > _leash
-                || (victim && (!me->IsWithinLOSInMap(victim) || me->GetDistance(victim) > 35)))
-            {
-                EnterEvadeMode(EVADE_REASON_BOUNDARY);
-                return;
-            }
-            context.Repeat(1s);
-        });
-        char const* natures[] = {"Flamebound guardian", "Frostbound guardian", "Shadowbound guardian"};
-        me->Yell(natures[_profile.Archetype], LANG_UNIVERSAL);
-    }
-
-    void UpdateAI(uint32 diff) override
-    {
-        if (!UpdateVictim())
-            return;
-
-        bool moving = me->GetHomePosition().GetExactDist2d(me->GetVictim()->GetPosition()) <= _leash;
-        if (moving != _moving)
-        {
-            _moving = moving;
-            me->SetCombatMovement(moving);
-            if (moving)
-                me->GetMotionMaster()->MoveChase(me->GetVictim());
-            else
-                me->GetMotionMaster()->MoveIdle();
-        }
-        if (!_phase && me->HealthBelowPct(_profile.PhasePercent))
-        {
-            _phase = true;
-            me->TextEmote("The guardian's power intensifies!", 0, true);
-        }
-        scheduler.Update(diff);
-        DoMeleeAttackIfReady();
-    }
-
-    void JustDied(Unit*) override
-    {
-        scheduler.CancelAll();
-        _summons.DespawnAll();
-        me->RemoveAllDynObjects();
-        sDungeonMasterMgr->OnCreatureDeathHook(me);
-    }
-
-    void SummonedCreatureDespawn(Creature* summon) override { _summons.Despawn(summon); }
-
-    void JustSummoned(Creature* summon) override
-    {
-        _summons.Summon(summon);
-        ObjectGuid guid = summon->GetGUID();
-        summon->RemoveAllAuras();
-        summon = me->GetMap()->GetCreature(guid);
-        if (!summon)
-            return;
-
-        summon->SetNativeDisplayId(me->GetDisplayId());
-        summon->SetDisplayId(me->GetDisplayId(), 1.0f);
-        summon = me->GetMap()->GetCreature(guid);
-        if (!summon)
-            return;
-
-        summon->SetLevel(me->GetLevel());
-        summon->SetFaction(14);
-        summon->ReplaceAllNpcFlags(UNIT_NPC_FLAG_NONE);
-        summon->RemoveUnitFlag(UNIT_FLAG_NON_ATTACKABLE | UNIT_FLAG_NOT_SELECTABLE
-            | UNIT_FLAG_IMMUNE_TO_PC | UNIT_FLAG_IMMUNE_TO_NPC | UNIT_FLAG_PACIFIED);
-        summon->SetReactState(REACT_AGGRESSIVE);
-        summon->SetLootMode(0);
-        uint32 health = std::max(1u, me->GetMaxHealth() / 30);
-        summon->SetMaxHealth(health);
-        summon->SetHealth(health);
-        float damage = me->GetFloatValue(UNIT_FIELD_MINDAMAGE) * 0.18f;
-        SetGeneratedWeaponDamage(summon, damage, damage * 1.2f);
-        if (!FitGeneratedCreature(summon, false))
-        {
-            summon->DespawnOrUnsummon();
-            return;
-        }
-        sDungeonMasterMgr->RegisterOwnedCreature(summon->GetGUID(), summon->GetLevel(), health,
-                                                  summon->GetInstanceId());
-        summon->AIM_Initialize(new ExpeditionAddAI(summon));
-        if (Unit* victim = me->GetVictim())
-            summon->AI()->AttackStart(victim);
-    }
-
-private:
-    void ExecuteAbility(Expedition::Ability ability)
-    {
-        Unit* target = me->GetVictim();
-        if (!target)
-            return;
-
-        int32 damage = int32(std::max(1.0f, me->GetFloatValue(UNIT_FIELD_MINDAMAGE) * 0.8f));
-        uint32 spell = 0;
-        switch (ability)
-        {
-            case Expedition::Ability::Firebolt: spell = 133; break;
-            case Expedition::Ability::Frostbolt: spell = 116; break;
-            case Expedition::Ability::Shadowbolt: spell = 686; break;
-            case Expedition::Ability::Cleave:
-                // Cleave's first effect is a weapon percentage, not a flat damage amount.
-                if (sSpellMgr->GetSpellInfo(15496))
-                    me->CastSpell(target, 15496, false);
-
-                return;
-            case Expedition::Ability::Flamestrike:
-            {
-                uint32 groundSpell = me->GetLevel() >= 78 ? 42926 : me->GetLevel() >= 72 ? 42925
-                    : me->GetLevel() >= 68 ? 27086 : me->GetLevel() >= 60 ? 10216
-                    : me->GetLevel() >= 52 ? 10215 : me->GetLevel() >= 44 ? 8423
-                    : me->GetLevel() >= 36 ? 8422 : me->GetLevel() >= 28 ? 2121 : 2120;
-                if (sSpellMgr->GetSpellInfo(groundSpell))
-                {
-                    me->TextEmote("Flames gather beneath your feet!", 0, true);
-                    me->CastSpell(target->GetPositionX(), target->GetPositionY(), target->GetPositionZ(),
-                                  groundSpell, false);
-                }
-                return;
-            }
-            case Expedition::Ability::Recovery:
-            {
-                int32 heal = int32(me->GetMaxHealth() / 40);
-                if (sSpellMgr->GetSpellInfo(2061))
-                    me->CastCustomSpell(me, 2061, &heal, nullptr, nullptr, false);
-
-                return;
-            }
-            case Expedition::Ability::Reinforcements:
-                if (_summons.size() < _profile.AddCount)
-                    for (uint32 i = uint32(_summons.size()); i < _profile.AddCount; ++i)
-                        me->SummonCreature(me->GetEntry(), me->GetPosition(), TEMPSUMMON_TIMED_DESPAWN, 20000);
-
-                return;
-        }
-        if (SpellInfo const* info = sSpellMgr->GetSpellInfo(spell))
-        {
-            // Frostbolt stores its slow in effect 0 and its damage in effect 1.
-            // Override only direct damage, preserving every auxiliary effect's original units.
-            std::array<int32 const*, MAX_SPELL_EFFECTS> points{};
-            for (uint32 i = 0; i < MAX_SPELL_EFFECTS; ++i)
-                if (info->Effects[i].Effect == SPELL_EFFECT_SCHOOL_DAMAGE)
-                    points[i] = &damage;
-
-            me->CastCustomSpell(target, spell, points[0], points[1], points[2], false);
-        }
-    }
-
-    SummonList _summons;
-    Expedition::BossProfile _profile;
-    float _leash;
-    bool _phase = false;
-    bool _moving = true;
-};
 
 void KeepExpeditionMapLoaded(uint32 mapId, uint32 instanceId)
 {
@@ -310,46 +93,212 @@ class ExpeditionInstanceScript : public InstanceScript
 {
 public:
     explicit ExpeditionInstanceScript(InstanceMap* map) : InstanceScript(map) { }
-    void Initialize() override { ArmLease(); }
-    std::string GetSaveData() override { return "DMX 1"; }
+    void Initialize() override
+    {
+        Session* session = sDungeonMasterMgr->GetSessionByInstance(instance->GetInstanceId());
+        auto profile = Expedition::FindMapProfile(instance->GetId());
+        auto layout = session && profile ? Expedition::FindMapLayout(*profile, session->LayoutId) : nullptr;
+        if (session && layout)
+        {
+            SetBossNumber(session->Encounters.size());
+            for (uint32 slot = 0; slot < session->Encounters.size(); ++slot)
+                InstanceScript::SetBossState(slot, NOT_STARTED);
+
+            _encounters = session->Encounters;
+            _environment = std::make_unique<Expedition::EnvironmentDirector>(*profile, *layout, [this](uint32 id)
+            {
+                auto found = std::find_if(_encounters.begin(), _encounters.end(),
+                    [id](auto const& encounter) { return encounter.EncounterId == id; });
+                if (found == _encounters.end())
+                    return Expedition::EncounterStatus::NotStarted;
+
+                EncounterState state = GetBossState(uint32(found - _encounters.begin()));
+                return state == DONE ? Expedition::EncounterStatus::Done
+                    : state == IN_PROGRESS ? Expedition::EncounterStatus::InProgress
+                    : Expedition::EncounterStatus::NotStarted;
+            });
+        }
+        ArmLease();
+    }
+    std::string GetSaveData() override { return "DMX 2"; }
     void Load(char const*) override { }
     void OnCreatureCreate(Creature* creature) override
     {
-        if (creature->GetSpawnId())
+        if (creature->GetSpawnId() && !Expedition::IsEnvironmentHelper(instance->GetId(), creature->GetEntry()))
+        {
+            creature->SetReactState(REACT_PASSIVE);
+            creature->SetUnitFlag(UNIT_FLAG_NON_ATTACKABLE | UNIT_FLAG_NOT_SELECTABLE
+                | UNIT_FLAG_IMMUNE_TO_PC | UNIT_FLAG_IMMUNE_TO_NPC);
+            creature->SetLootRewardDisabled(true);
+            creature->SetVisible(false);
             creature->DespawnOrUnsummon(1ms);
+        }
     }
     void OnGameObjectCreate(GameObject* object) override
     {
-        if (object->GetGoType() == GAMEOBJECT_TYPE_DOOR || object->GetGoType() == GAMEOBJECT_TYPE_BUTTON)
-            object->SetGoState(GO_STATE_ACTIVE);
-        else if (object->GetSpawnId() && (object->GetGoType() == GAMEOBJECT_TYPE_TRAP
-            || object->GetGoType() == GAMEOBJECT_TYPE_CHEST))
-            object->Delete();
+        if (!_environment)
+            return;
+
+        auto policy = _environment->ObjectPolicy(object->GetEntry(), object->GetGoType());
+        if (policy == Expedition::EnvironmentObject::Interaction)
+            object->RemoveGameObjectFlag(GO_FLAG_NOT_SELECTABLE);
+
+        if (policy == Expedition::EnvironmentObject::BlockReward)
+        {
+            object->SetGameObjectFlag(GO_FLAG_NOT_SELECTABLE);
+            return;
+        }
+        if (auto open = _environment->GateOpen(object->GetEntry()))
+            HandleGameObject(ObjectGuid::Empty, *open, object);
+    }
+    bool SetBossState(uint32 id, EncounterState state) override
+    {
+        if (!InstanceScript::SetBossState(id, state))
+            return false;
+
+        RefreshGates();
+        return true;
+    }
+    void SetEncounterState(uint32 encounter, Expedition::EncounterStatus state)
+    {
+        auto found = std::find_if(_encounters.begin(), _encounters.end(),
+            [encounter](auto const& arena) { return arena.EncounterId == encounter; });
+        if (found != _encounters.end())
+            SetBossState(uint32(found - _encounters.begin()), state == Expedition::EncounterStatus::Done ? DONE
+                : state == Expedition::EncounterStatus::InProgress ? IN_PROGRESS : NOT_STARTED);
+    }
+    bool EncounterAvailable(uint32 encounter) const
+    {
+        return _environment && _environment->EncounterAvailable(encounter);
+    }
+    bool UseObject(Player* player, GameObject* object)
+    {
+        if (!_environment || !player || !object)
+            return true;
+
+        auto policy = _environment->ObjectPolicy(object->GetEntry(), object->GetGoType());
+        if (policy == Expedition::EnvironmentObject::BlockReward || policy == Expedition::EnvironmentObject::Gate)
+            return true;
+
+        if (policy != Expedition::EnvironmentObject::Interaction)
+            return false;
+
+        auto profile = Expedition::FindMapProfile(instance->GetId());
+        uint32 required = 0;
+        for (auto const& rule : profile->Interactions)
+            if (rule.ObjectEntry == object->GetEntry())
+                required = rule.RequiredItem;
+
+        auto result = _environment->UseObject(object->GetEntry(), !required || player->HasItemCount(required),
+            player->IsInCombat() || IsEncounterInProgress());
+        if (!result.Explanation.empty())
+            ChatHandler(player->GetSession()).SendSysMessage(result.Explanation);
+
+        if (result.Allowed && result.NativeUse)
+            return false;
+
+        if (!result.Allowed || !result.Changed)
+            return true;
+
+        if (result.ConsumeItem)
+            player->DestroyItemCount(result.ConsumeItem, 1, true);
+
+        object->SetGoState(GO_STATE_ACTIVE);
+        Session* session = sDungeonMasterMgr->GetSessionByInstance(instance->GetInstanceId());
+        if (result.WaveSize && (!session || !result.WaveEntry))
+        {
+            _environment->ResetEvent(result.EventId);
+            if (session)
+                session->State = SessionState::Failed;
+
+            return true;
+        }
+        if (session && result.WaveEntry && result.WaveSize)
+            for (uint32 i = 0; i < result.WaveSize; ++i)
+            {
+                Position position = object->GetPosition();
+                position.m_positionX += 3 + float(i % 3);
+                position.m_positionY += float(i / 3);
+                if (Creature* actor = instance->SummonCreature(result.WaveEntry, position))
+                {
+                    NormalizeGeneratedCombatActor(actor);
+                    if (!sDungeonMasterMgr->ScaleSummonedCreature(actor, session, (uint64(result.EventId) << 32) | i))
+                    {
+                        _environment->ResetEvent(result.EventId);
+                        session->State = SessionState::Failed;
+                        session->EndTime = GameTime::GetGameTime().count();
+                        break;
+                    }
+                    _eventActors[actor->GetGUID()] = result.EventId;
+                    actor->AIM_Initialize(CreateGeneratedTrashAI(actor));
+                    actor->AI()->AttackStart(player);
+                }
+                else
+                {
+                    _environment->ResetEvent(result.EventId);
+                    session->State = SessionState::Failed;
+                    session->EndTime = GameTime::GetGameTime().count();
+                    break;
+                }
+            }
+        RefreshGates();
+        return true;
+    }
+    void OnUnitDeath(Unit* unit) override
+    {
+        if (!_environment || !unit)
+            return;
+
+        auto found = _eventActors.find(unit->GetGUID());
+        if (found != _eventActors.end())
+        {
+            _environment->EventActorDied(found->second);
+            _eventActors.erase(found);
+            RefreshGates();
+        }
+    }
+    void Update(uint32 diff) override
+    {
+        _updateTimer += diff;
+        if (_updateTimer < 1000)
+            return;
+
+        _updateTimer = 0;
+        Session* session = sDungeonMasterMgr->GetSessionByInstance(instance->GetInstanceId());
+        if (!session || !_environment || _eventActors.empty() || !session->IsPartyWiped())
+            return;
+
+        for (auto const& [guid, event] : _eventActors)
+        {
+            _environment->ResetEvent(event);
+            if (Creature* actor = instance->GetCreature(guid))
+                actor->DespawnOrUnsummon();
+        }
+        _eventActors.clear();
+        RefreshGates();
     }
     bool IsEncounterInProgress() const override
     {
-        if (Session* session = sDungeonMasterMgr->GetSessionByInstance(instance->GetInstanceId()))
-            for (auto const& actor : session->SpawnedCreatures)
-                if (actor.IsBoss)
-                    if (Creature* creature = instance->GetCreature(actor.Guid); creature && creature->IsInCombat())
-                        return true;
+        for (uint32 i = 0; i < _encounters.size(); ++i)
+            if (GetBossState(i) == IN_PROGRESS)
+                return true;
 
-        return false;
+        return !_eventActors.empty();
     }
     void OnPlayerEnter(Player* player) override
     {
         Session* session = sDungeonMasterMgr->GetSessionByPlayer(player->GetGUID());
-        if (!session || !session->ExpeditionRun || session->InstanceId != instance->GetInstanceId())
+        auto participant = session ? session->GetPlayerData(player->GetGUID()) : nullptr;
+        if (!session || !participant || !participant->ReturnAllowed
+            || !Expedition::SameInstance(session->MapId, session->InstanceId, instance->GetId(), instance->GetInstanceId()))
         {
             auto bind = sInstanceSaveMgr->PlayerGetBoundInstance(player->GetGUID(), instance->GetId(),
-                                                                instance->GetDifficulty());
+                instance->GetDifficulty());
             if (bind && bind->save->GetInstanceId() == instance->GetInstanceId())
-                sInstanceSaveMgr->PlayerUnbindInstance(player->GetGUID(), instance->GetId(),
-                                                       instance->GetDifficulty(), true, player);
+                sInstanceSaveMgr->PlayerUnbindInstance(player->GetGUID(), instance->GetId(), instance->GetDifficulty(), true, player);
 
             if (!player->TeleportToEntryPoint())
-                player->TeleportTo(player->m_homebindMapId, player->m_homebindX, player->m_homebindY,
-                                   player->m_homebindZ, 0);
+                player->TeleportTo(player->m_homebindMapId, player->m_homebindX, player->m_homebindY, player->m_homebindZ, 0);
 
             return;
         }
@@ -357,6 +306,20 @@ public:
         SaveToDB();
     }
 private:
+    void RefreshGates()
+    {
+        if (!_environment)
+            return;
+
+        for (auto const& pair : instance->GetGameObjectBySpawnIdStore())
+            if (GameObject* object = pair.second)
+                if (auto open = _environment->GateOpen(object->GetEntry()))
+                {
+                    HandleGameObject(ObjectGuid::Empty, *open, object);
+                    if (*open)
+                        object->RemoveGameObjectFlag(GO_FLAG_NOT_SELECTABLE);
+                }
+    }
     void ArmLease()
     {
         if (_leaseArmed)
@@ -365,6 +328,10 @@ private:
         _leaseArmed = true;
         KeepExpeditionMapLoaded(instance->GetId(), instance->GetInstanceId());
     }
+    std::unique_ptr<Expedition::EnvironmentDirector> _environment;
+    std::vector<Expedition::EncounterAnchor> _encounters;
+    std::unordered_map<ObjectGuid, uint32> _eventActors;
+    uint32 _updateTimer = 0;
     bool _leaseArmed = false;
 };
 
@@ -383,6 +350,7 @@ public:
     }
     void OnDestroyInstance(MapInstanced*, Map* map) override
     {
+        PublicEncounter::SetCustomEncounterMode(map->GetId(), map->GetInstanceId(), false);
         ReleaseExpeditionInstance(map->GetInstanceId());
     }
 };
@@ -393,12 +361,28 @@ public:
     ExpeditionGameObjectScript() : AllGameObjectScript("dm_expedition_gameobject") { }
     GameObjectAI* GetGameObjectAI(GameObject* object) const override
     {
-        return object->GetSpawnId() && IsExpeditionInstance(object->GetInstanceId())
-            ? new GameObjectAI(object) : nullptr;
+        if (!object || !object->GetSpawnId() || !IsExpeditionInstance(object->GetInstanceId()))
+            return nullptr;
+
+        auto profile = Expedition::FindMapProfile(object->GetMapId());
+        if (!profile)
+            return new GameObjectAI(object);
+
+        bool owned = std::any_of(profile->Gates.begin(), profile->Gates.end(), [object](auto const& gate)
+            { return gate.ObjectEntry == object->GetEntry(); })
+            || std::any_of(profile->Interactions.begin(), profile->Interactions.end(), [object](auto const& interaction)
+                { return interaction.ObjectEntry == object->GetEntry(); });
+        // Profile-owned gates/devices have one director. Native transports, traps and utility
+        // objects retain their original type/AI behavior instead of receiving a blanket override.
+        return owned || object->GetGoType() == GAMEOBJECT_TYPE_CHEST ? new GameObjectAI(object) : nullptr;
     }
-    bool CanGameObjectGossipHello(Player*, GameObject* object) override
+    bool CanGameObjectGossipHello(Player* player, GameObject* object) override
     {
-        return object->GetSpawnId() && IsExpeditionInstance(object->GetInstanceId());
+        if (!object || !IsExpeditionInstance(object->GetInstanceId()))
+            return false;
+
+        auto script = dynamic_cast<ExpeditionInstanceScript*>(object->GetInstanceScript());
+        return script ? script->UseObject(player, object) : true;
     }
 };
 
@@ -412,7 +396,8 @@ public:
             return nullptr;
 
         if (creature->GetSpawnId())
-            return new PassiveAI(creature);
+            return Expedition::IsEnvironmentHelper(creature->GetMapId(), creature->GetEntry())
+                ? nullptr : new PassiveAI(creature);
 
         uint8 level = 0;
         uint32 health = 0;
@@ -420,8 +405,18 @@ public:
         {
             if (Session* session = sDungeonMasterMgr->GetSessionByInstance(creature->GetInstanceId()))
                 for (auto const& actor : session->SpawnedCreatures)
-                    if (actor.Guid == creature->GetGUID() && actor.IsBoss)
-                        return CreateGeneratedBossAI(creature, *session);
+                    if (actor.Guid == creature->GetGUID())
+                    {
+                        if (actor.Life != Expedition::ActorLife::Alive)
+                        {
+                            creature->SetReactState(REACT_PASSIVE);
+                            creature->SetUnitFlag(UNIT_FLAG_NON_ATTACKABLE | UNIT_FLAG_NOT_SELECTABLE);
+                            creature->DespawnOrUnsummon(1ms);
+                            return new PassiveAI(creature);
+                        }
+                        if (actor.IsBoss)
+                            return CreateGeneratedBossAI(creature, *session);
+                    }
 
             return CreateGeneratedTrashAI(creature);
         }
@@ -468,22 +463,90 @@ std::vector<CreatureModel> UsableModels(uint32 entry)
 bool HasUsableGeneratedModel(uint32 entry)
 {
     CreatureTemplate const* prototype = sObjectMgr->GetCreatureTemplate(entry);
-    // Waypoint templates expect their original spawn's path before AI initialization.
-    return prototype && prototype->MovementType != WAYPOINT_MOTION_TYPE && !UsableModels(entry).empty();
+    if (!prototype || prototype->MovementType == WAYPOINT_MOTION_TYPE)
+        return false;
+
+    Expedition::CombatActorFacts facts;
+    facts.Entry = entry;
+    facts.Name = prototype->Name;
+    facts.CreatureType = prototype->type;
+    facts.VehicleId = prototype->VehicleId;
+    facts.GroundMovement = prototype->Movement.IsGroundAllowed() && !prototype->Movement.IsRooted();
+    facts.FlightMovement = prototype->Movement.IsFlightAllowed();
+    facts.HasUsableModel = !UsableModels(entry).empty();
+    facts.Attackable = !(prototype->unit_flags & (UNIT_FLAG_NON_ATTACKABLE | UNIT_FLAG_NOT_SELECTABLE));
+    facts.ScriptOnlyHelper = prototype->HasFlagsExtra(CREATURE_FLAG_EXTRA_TRIGGER);
+    facts.EnvironmentHelper = std::any_of(Expedition::MapProfiles().begin(), Expedition::MapProfiles().end(),
+        [entry](auto const& map) { return Expedition::IsEnvironmentHelper(map.MapId, entry); });
+    return Expedition::CombatActorRejection(facts).empty();
 }
 
-bool ChooseGeneratedDisplay(Creature* creature, Session const& session)
+void NormalizeGeneratedCombatActor(Creature* creature)
+{
+    if (!creature)
+        return;
+
+    creature->SetUseAssignedLevelForTarget(true);
+    creature->SetCanFly(false);
+    creature->SetDisableGravity(false);
+    creature->SetFaction(14);
+    creature->SetReactState(REACT_AGGRESSIVE);
+    creature->ReplaceAllNpcFlags(UNIT_NPC_FLAG_NONE);
+    creature->RemoveUnitFlag(UNIT_FLAG_NON_ATTACKABLE | UNIT_FLAG_NOT_SELECTABLE | UNIT_FLAG_IMMUNE_TO_PC
+        | UNIT_FLAG_IMMUNE_TO_NPC | UNIT_FLAG_PACIFIED | UNIT_FLAG_STUNNED | UNIT_FLAG_FLEEING);
+    creature->SetImmuneToPC(false);
+    creature->SetImmuneToNPC(false);
+}
+
+bool CanActivateGeneratedEncounter(Map* map, uint32 encounterId)
+{
+    if (!map || !IsExpeditionInstance(map->GetInstanceId()))
+        return false;
+
+    auto script = dynamic_cast<ExpeditionInstanceScript*>(map->ToInstanceMap()->GetInstanceScript());
+    return script && script->EncounterAvailable(encounterId);
+}
+bool CanActivateGeneratedEncounter(Creature* creature, uint32 encounterId)
+{
+    return creature && CanActivateGeneratedEncounter(creature->GetMap(), encounterId);
+}
+
+void SetGeneratedEncounterState(Creature* creature, uint32 encounter, Expedition::EncounterStatus state)
+{
+    if (!creature || !IsExpeditionInstance(creature->GetInstanceId()))
+        return;
+
+    if (auto script = dynamic_cast<ExpeditionInstanceScript*>(creature->GetInstanceScript()))
+        script->SetEncounterState(encounter, state);
+}
+
+bool ChooseGeneratedDisplay(Creature* creature, Session const& session, uint64 actorSeed)
 {
     auto models = UsableModels(creature->GetEntry());
     if (models.empty())
         return false;
 
-    uint32 choice = session.ExpeditionRun ? session.ContentRandom.Next(uint32(models.size()))
-        : urand(0, uint32(models.size() - 1));
+    Expedition::RandomStream visual(session.Seed, actorSeed ^ 0x56495355414cULL);
+    uint32 choice = visual.Next(uint32(models.size()));
     auto const& model = models[choice];
     creature->SetNativeDisplayId(model.CreatureDisplayID);
     creature->SetDisplayId(model.CreatureDisplayID, model.DisplayScale);
     return true;
+}
+
+void SetGeneratedVitalStats(Creature* creature, uint32 health, uint32 armor)
+{
+    // Aura recalculation must start from the generated budget, not the source boss template.
+    for (auto mod : {UNIT_MOD_HEALTH, UNIT_MOD_ARMOR})
+    {
+        creature->SetStatFlatModifier(mod, BASE_VALUE, mod == UNIT_MOD_HEALTH ? float(health) : float(armor));
+        creature->SetStatFlatModifier(mod, TOTAL_VALUE, 0);
+        creature->SetStatPctModifier(mod, BASE_PCT, 1);
+        creature->SetStatPctModifier(mod, TOTAL_PCT, 1);
+    }
+    creature->SetMaxHealth(health);
+    creature->SetHealth(health);
+    creature->SetArmor(armor);
 }
 
 void SetGeneratedWeaponDamage(Creature* creature, float minimum, float maximum)
@@ -514,54 +577,72 @@ bool FitGeneratedCreature(Creature* creature, bool boss)
 {
     auto display = sCreatureDisplayInfoStore.LookupEntry(creature->GetDisplayId());
     auto model = display ? sCreatureModelDataStore.LookupEntry(display->ModelId) : nullptr;
-    if (!model || model->CollisionHeight <= 0 || model->CollisionWidth <= 0)
+    if (!model || model->CollisionHeight <= 0 || model->CollisionWidth <= 0
+        || !creature->GetMap()->GetMapCollisionData().GetStaticTreeSharedPtr())
         return false;
 
-    bool geometry = bool(creature->GetMap()->GetMapCollisionData().GetStaticTreeSharedPtr());
-    float height = geometry ? Clearance(creature, 0, 0, 30) : 3.0f;
-    float radius = geometry ? 15.0f : 1.5f;
-    for (uint32 i = 0; i < 8; ++i)
-    {
-        float angle = float(i) * float(M_PI) / 4;
-        radius = std::min(radius, Clearance(creature, std::cos(angle) * 15, std::sin(angle) * 15, 0));
-    }
-    float desired = geometry ? (boss ? (height > 12 && radius > 8 ? 8.0f : 3.2f) : 2.4f) : 2.2f;
-    float sampledHeight = std::min(desired, height * 0.8f);
-    for (float altitude : {sampledHeight * 0.5f, sampledHeight * 0.9f})
-        for (uint32 i = 0; i < 8; ++i)
-        {
-            float angle = float(i) * float(M_PI) / 4;
-            radius = std::min(radius, Clearance(creature, std::cos(angle) * 15,
-                                                 std::sin(angle) * 15, 0, altitude));
-        }
-
-    float modelHeight = creature->GetCollisionHeight();
-    float modelWidth = creature->GetCollisionWidth();
+    Session* session = sDungeonMasterMgr->GetSessionByInstance(creature->GetInstanceId());
+    Expedition::GeometrySettings settings = session ? session->GeometryRules : Expedition::GeometrySettings{};
+    uint32 type = creature->GetCreatureTemplate()->type;
+    float typeScale = session && type < session->Rules.ModelScales.size() ? session->Rules.ModelScales[type] : 1;
+    settings.NarrowBossHeight *= typeScale;
+    settings.MediumBossHeight *= typeScale;
+    settings.LargeBossHeight *= typeScale;
+    settings.TrashHeight *= typeScale;
+    float arenaRadius = ArenaMovementRadius(creature);
+    float currentScale = creature->GetObjectScale();
+    float nativeHeight = creature->GetCollisionHeight() / currentScale;
+    float nativeWidth = creature->GetCollisionWidth() / currentScale;
     if (auto bounds = VisualBounds.find(display->ModelId); bounds != VisualBounds.end())
     {
-        float factor = creature->GetObjectScale() * model->Scale * display->scale;
-        modelHeight = std::max(modelHeight, bounds->second[0] * factor);
-        modelWidth = std::max(modelWidth, bounds->second[1] * factor);
+        float factor = model->Scale * display->scale;
+        nativeHeight = std::max(nativeHeight, bounds->second[0] * factor);
+        nativeWidth = std::max(nativeWidth, bounds->second[1] * factor);
     }
-    if (creature->GetDisplayId() != creature->GetNativeDisplayId())
-        desired = std::min(desired, modelHeight);
-
-    float scale = Expedition::FitActorScale(creature->GetObjectScale(), modelHeight,
-        modelWidth, height, radius * 2, desired);
-    if (!scale)
+    std::vector<Expedition::GeometrySample> envelope;
+    float movementRadius = arenaRadius * .55f;
+    for (uint32 sample = 0; sample < 33; ++sample)
+    {
+        Position point = creature->GetPosition();
+        if (sample)
+        {
+            float angle = float((sample - 1) % 16) * float(M_PI) / 8;
+            float radius = movementRadius * (sample > 16 ? 1.0f : .5f);
+            point.m_positionX += std::cos(angle) * radius;
+            point.m_positionY += std::sin(angle) * radius;
+        }
+        float ground = creature->GetMap()->GetHeight(point);
+        Expedition::GeometrySample measured;
+        measured.ValidFloor = std::isfinite(ground) && ground > INVALID_HEIGHT;
+        measured.GroundDelta = ground - creature->GetPositionZ();
+        point.m_positionZ = ground;
+        measured.Height = ClearanceFrom(creature, point, 0, 0, 30, .3f);
+        float radius = 30;
+        for (float altitude : {.5f, std::min(measured.Height * .8f, boss ? settings.LargeBossHeight : settings.TrashHeight)})
+            for (uint32 ray = 0; ray < 8; ++ray)
+            {
+                float angle = float(ray) * float(M_PI) / 4;
+                radius = std::min(radius, ClearanceFrom(creature, point, std::cos(angle) * 30,
+                    std::sin(angle) * 30, 0, altitude));
+            }
+        measured.Width = radius * 2;
+        envelope.push_back(measured);
+    }
+    auto fit = Expedition::FitArenaModel(nativeHeight, nativeWidth, currentScale, 1,
+        arenaRadius, boss, envelope, settings);
+    if (!fit.Fits() || (boss && fit.FinalHeight < fit.DesiredHeight * .55f))
         return false;
 
-    uint8 ownedLevel = 0;
-    uint32 ownedHealth = 0;
-    if (!sDungeonMasterMgr->GetOwnedCreature(creature->GetGUID(), creature->GetInstanceId(), ownedLevel, ownedHealth))
+    uint8 level = 0;
+    uint32 health = 0;
+    if (!sDungeonMasterMgr->GetOwnedCreature(creature->GetGUID(), creature->GetInstanceId(), level, health))
         sDungeonMasterMgr->RegisterOwnedCreature(creature->GetGUID(), creature->GetLevel(),
-                                                  creature->GetMaxHealth(), creature->GetInstanceId());
+            creature->GetMaxHealth(), creature->GetInstanceId());
 
     sDungeonMasterMgr->SetOwnedVisual(creature->GetGUID(), creature->GetInstanceId(),
-        {creature->GetDisplayId(), scale, boss ? 3.5f : 2.0f});
-    creature->SetObjectScale(scale);
-    creature->SetFloatValue(UNIT_FIELD_COMBATREACH,
-        std::clamp(creature->GetCombatReach(), 1.0f, boss ? 3.5f : 2.0f));
+        {creature->GetDisplayId(), fit.Scale, fit.CombatReach, movementRadius});
+    creature->SetObjectScale(fit.Scale);
+    creature->SetFloatValue(UNIT_FIELD_COMBATREACH, fit.CombatReach);
     return true;
 }
 
@@ -595,9 +676,39 @@ void ReapplyOwnedVisual(Creature* creature)
     }
 }
 
+static Expedition::EncounterContext BuildEncounterContext(Creature* creature, Session const& session)
+{
+    Expedition::EncounterContext context;
+    context.RunSeed = session.Seed;
+    context.RunId = session.RunId;
+    context.RunMode = session.RunProfile.RunMode;
+    context.Difficulty = session.RunProfile.Difficulty;
+    context.Level = session.EffectiveLevel;
+    context.Participants = session.RunSnapshot.Participants;
+    Expedition::VisualScaleLimit visual;
+    sDungeonMasterMgr->GetOwnedVisual(creature->GetGUID(), creature->GetInstanceId(), visual);
+    context.RoomRadius = visual.MovementRadius;
+    context.AvailableMechanics = session.MechanicCatalog;
+    for (auto const& actor : session.SpawnedCreatures)
+        if (actor.Guid == creature->GetGUID())
+            context.EncounterId = actor.EncounterId;
+
+    return context;
+}
+
+bool ValidateGeneratedEncounterPlan(Creature* creature, Session const& session)
+{
+    auto current = AvailableEncounterMechanics();
+    for (auto mechanic : session.MechanicCatalog)
+        if (std::find(current.begin(), current.end(), mechanic) == current.end())
+            return false;
+
+    return Expedition::GenerateEncounterPlan(BuildEncounterContext(creature, session), session.EncounterRules).IsValid();
+}
+
 CreatureAI* CreateGeneratedBossAI(Creature* creature, Session const& session)
 {
-    return new GeneratedBossAI(creature, session);
+    return CreatePhasedEncounterAI(creature, BuildEncounterContext(creature, session), session.EncounterRules);
 }
 
 CreatureAI* CreateExpeditionOverrideAI(Creature* creature)
@@ -635,6 +746,7 @@ void LoadGeneratedModelBounds()
 
 void RegisterExpeditionRuntimeScripts()
 {
+    RegisterEncounterMechanicScripts();
     new ExpeditionMapScript();
     new ExpeditionCreatureScript();
     new ExpeditionGameObjectScript();

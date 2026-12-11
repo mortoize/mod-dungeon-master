@@ -7,6 +7,7 @@
 #include "ChatCommand.h"
 #include "Creature.h"
 #include "DMConfig.h"
+#include "DMEncounterAI.h"
 #include "DMExpeditionRuntime.h"
 #include "DungeonMasterMgr.h"
 #include "Group.h"
@@ -14,6 +15,7 @@
 #include "MapMgr.h"
 #include "ObjectAccessor.h"
 #include "Player.h"
+#include "RoguelikeMgr.h"
 #include "ScriptMgr.h"
 
 #include <cstdio>
@@ -30,6 +32,7 @@ public:
     {
         static ChatCommandTable dmTable =
         {
+            { "rogue",         HandleRogue,         SEC_ADMINISTRATOR,  Console::Yes },
             { "start",         HandleStart,         SEC_ADMINISTRATOR,  Console::Yes },
             { "travel",        HandleTravel,        SEC_ADMINISTRATOR,  Console::Yes },
             { "inspect",       HandleInspect,       SEC_GAMEMASTER,     Console::Yes },
@@ -44,6 +47,18 @@ public:
         };
         static ChatCommandTable root = { { "dm", dmTable } };
         return root;
+    }
+
+    static bool HandleRogue(ChatHandler* handler, std::string const& name, uint32 difficulty, uint32 theme)
+    {
+        Player* player = ObjectAccessor::FindPlayerByName(name);
+        if (!player || !sRoguelikeMgr->StartRun(player, difficulty, theme, true))
+        {
+            handler->SendErrorMessage("Could not start the roguelike run. Entry, roster and private-instance rules still apply.");
+            return false;
+        }
+        handler->PSendSysMessage("Roguelike run started for {}.", name);
+        return true;
     }
 
     static bool HandleStart(ChatHandler* handler, std::string const& name, uint32 mode, uint32 tier)
@@ -97,7 +112,12 @@ public:
         if (Map* map = sMapMgr->FindMap(session->MapId, session->InstanceId))
             for (auto const& actor : session->SpawnedCreatures)
                 if (actor.IsBoss)
+                {
+                    handler->PSendSysMessage("Encounter {} actor {}: lifecycle={} entry={} reward={}+{} emblem {}",
+                        actor.EncounterId, actor.Identity.Actor, uint32(actor.Life), actor.Entry,
+                        session->Rules.Emblems.PerBoss, session->Rules.Emblems.Completion, session->Rules.Emblems.Item);
                     if (Creature* creature = map->GetCreature(actor.Guid))
+                    {
                         handler->PSendSysMessage("Boss {}: health={}/{} scale={:.3f} collision={:.2f}x{:.2f} "
                             "damage={:.1f}-{:.1f} pos={:.2f},{:.2f},{:.2f},{:.2f}",
                             creature->GetEntry(), creature->GetHealth(), creature->GetMaxHealth(),
@@ -106,6 +126,9 @@ public:
                             creature->GetFloatValue(UNIT_FIELD_MINDAMAGE),
                             creature->GetFloatValue(UNIT_FIELD_MAXDAMAGE), creature->GetPositionX(),
                             creature->GetPositionY(), creature->GetPositionZ(), creature->GetOrientation());
+                        handler->SendSysMessage(DescribePhasedEncounter(creature));
+                    }
+                }
 
         return true;
     }
@@ -175,7 +198,10 @@ public:
             Session* s = sDungeonMasterMgr->GetSession(*sessionId);
             if (!s) { snprintf(buf, sizeof(buf), "Session %u not found.", *sessionId); h->SendSysMessage(buf); return false; }
             sDungeonMasterMgr->EndSession(*sessionId, false);
-            snprintf(buf, sizeof(buf), "Session %u ended.", *sessionId); h->SendSysMessage(buf);
+            snprintf(buf, sizeof(buf), sDungeonMasterMgr->GetSession(*sessionId)
+                ? "Session %u end requested; waiting for reward confirmation or loot rolls."
+                : "Session %u ended.", *sessionId);
+            h->SendSysMessage(buf);
         }
         else
         {
@@ -193,7 +219,10 @@ public:
             if (!s) { h->SendSysMessage("Not in a DM session. Select a player or provide session ID."); return false; }
             uint32 id = s->SessionId;
             sDungeonMasterMgr->EndSession(id, false);
-            snprintf(buf, sizeof(buf), "Session %u ended (all players teleported out).", id); h->SendSysMessage(buf);
+            snprintf(buf, sizeof(buf), sDungeonMasterMgr->GetSession(id)
+                ? "Session %u end requested; waiting for reward confirmation or loot rolls."
+                : "Session %u ended; available participants returned.", id);
+            h->SendSysMessage(buf);
         }
         return true;
     }

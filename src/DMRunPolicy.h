@@ -1,0 +1,123 @@
+/* mod-dungeon-master — Run ownership and reward policy, AGPL v3 */
+#ifndef DM_RUN_POLICY_H
+#define DM_RUN_POLICY_H
+
+#include "DMExpeditionPolicy.h"
+
+#include <cstdint>
+#include <deque>
+#include <map>
+#include <set>
+#include <string>
+
+namespace DungeonMaster::Expedition
+{
+enum class ActorLife : uint8_t { Planned, Alive, Unloaded, DeadConfirmed, Despawned, Cleanup };
+enum class ActorRole : uint8_t { Trash, Boss, Rare, Add, Environment };
+struct ActorIdentity
+{
+    uint64_t Run = 0;
+    uint32_t Map = 0;
+    uint32_t Instance = 0;
+    uint32_t Actor = 0;
+    uint32_t Encounter = 0;
+    ActorRole Role = ActorRole::Trash;
+};
+bool Owns(ActorIdentity const& actor, uint64_t run, uint32_t map, uint32_t instance);
+bool ConfirmActorDeath(ActorLife& state, bool objectPresent, bool actuallyDead);
+bool Rewardable(ActorRole role);
+std::string AdmissionFailure(uint8_t minimumLevel, Snapshot const& snapshot);
+
+struct ParticipantPresence
+{
+    uint32_t Map = 0;
+    uint32_t Instance = 0;
+    bool Online = false;
+    bool Bot = false;
+    bool ReturnAllowed = false;
+};
+bool KeepsRunPresent(ParticipantPresence const& participant, uint32_t map, uint32_t instance);
+bool CanAdvanceFloor(bool complete, bool confirmed, uint32_t pendingEvents);
+float SpellTemplateAdjustment(bool generatedBudget, uint8_t targetLevel, uint8_t templateLevel,
+    float targetBaseDamage, float templateBaseDamage, float soloMultiplier);
+
+class EncounterCommitOrder
+{
+public:
+    bool Enqueue(uint64_t run, uint32_t encounter);
+    bool Start(uint64_t run, uint32_t encounter);
+    bool Finish(uint64_t run, uint32_t encounter, bool committed);
+private:
+    std::map<uint64_t, std::deque<uint32_t>> _events;
+    std::set<uint64_t> _inFlight;
+};
+
+struct EmblemRule
+{
+    bool Enabled = true;
+    bool BotRecipients = false;
+    uint8_t MinimumEncounterLevel = 80;
+    uint8_t MinimumPlayerLevel = 80;
+    uint32_t Item = 47241;
+    uint32_t PerBoss = 1;
+    uint32_t Completion = 2;
+    uint32_t DailyCap = 0;
+};
+EmblemRule DefaultEmblemRule(Mode mode);
+uint32_t EmblemCount(EmblemRule const& rule, uint8_t encounterLevel, uint8_t playerLevel,
+                     bool bot, bool completion);
+uint32_t ApplyDailyCap(uint32_t requested, uint32_t alreadyEarned, uint32_t cap);
+struct LegacyRewardBudget
+{
+    uint8_t EpicItems = 0;
+    uint8_t RareItems = 0;
+    uint8_t UncommonItems = 0;
+    uint32_t BonusEpicChance = 0;
+    uint32_t Gold = 0;
+};
+LegacyRewardBudget LegacyEndRewards(uint32_t tier, uint8_t level);
+float LegacyFloorScale(uint32_t tier, float growth, uint32_t threshold, float factor);
+
+struct RunRules
+{
+    bool Valid = true;
+    uint32_t TimeLimitSeconds = 0;
+    uint32_t LegacyBossCount = 1;
+    float LegacyMobDensity = 1;
+    uint32_t RogueTransitionDelaySeconds = 30;
+    uint32_t LegacyRunGoldCap = 100000000;
+    uint32_t CooldownSeconds = 300;
+    uint32_t EmptyGraceSeconds = 900;
+    uint32_t CompletionDelaySeconds = 30;
+    uint32_t TeleportCooldownSeconds = 5;
+    uint32_t MaximumMobs = 160;
+    uint32_t MaximumWipes = 0;
+    uint8_t AdmissionMinimum = 10;
+    bool RespawnAtStart = true;
+    bool AnnounceCompletion = true;
+    float BossHealthMultiplier = 8.0f;
+    float BossDamageMultiplier = 1.5f;
+    float EliteHealthMultiplier = 2.0f;
+    float EliteDamageMultiplier = 1.5f;
+    float ExperienceMultiplier = 1.0f;
+    float LegacyRewardMultiplier = 1.0f;
+    float SoloMultiplier = .5f;
+    float PerPlayerHealth = .25f;
+    float PerPlayerDamage = .10f;
+    uint32_t CompletionRareChance = 40;
+    uint32_t CompletionEpicChance = 15;
+    float RareHealthMultiplier = 4.0f;
+    float RareDamageMultiplier = 2.0f;
+    float AggroRadius = 15.0f;
+    uint32_t RecentEntryLimit = 12;
+    uint32_t ItemChance = 80;
+    uint32_t EliteChance = 20;
+    uint32_t RareChance = 5;
+    uint32_t GoldBase = 50000;
+    uint32_t GoldPerMob = 50;
+    uint32_t GoldPerBoss = 10000;
+    std::array<float, 11> ModelScales{1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1};
+    EmblemRule Emblems;
+};
+}
+#endif

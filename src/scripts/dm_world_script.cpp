@@ -5,12 +5,11 @@
 
 #include "DMConfig.h"
 #include "DMExpeditionRuntime.h"
+#include "DMRewardService.h"
 #include "DungeonMasterMgr.h"
 #include "Log.h"
 #include "RoguelikeMgr.h"
 #include "ScriptMgr.h"
-#include "SpellInfo.h"
-#include "SpellMgr.h"
 
 using namespace DungeonMaster;
 
@@ -27,28 +26,11 @@ public:
 
     void OnStartup() override
     {
+        InitializeRewardService();
         if (!sDMConfig->IsEnabled())
         {
             LOG_INFO("module", "DungeonMaster: Disabled in configuration.");
             return;
-        }
-
-        // The old progression mode changes a shared spell definition. Random
-        // expeditions keep normal-world buffs unchanged and use their own profiles.
-        if (!GetExpeditionSettings().Enabled && sDMConfig->IsRoguelikeEnabled())
-        {
-            // Patch Greater Blessing of Kings (25898) to allow stacking.
-            // The base DBC has StackAmount=0 which prevents the client from
-            // showing a stack count on the buff icon.  Setting it server-side
-            // to 255 lets SetStackAmount() work and the client renders "2", "3"
-            // etc. on the icon during roguelike runs.
-            SpellInfo* bokInfo = const_cast<SpellInfo*>(
-                sSpellMgr->GetSpellInfo(25898));
-            if (bokInfo)
-            {
-                bokInfo->StackAmount = 255;
-                LOG_INFO("module", "DungeonMaster: Patched BoK (25898) StackAmount → 255 for roguelike buff stacking.");
-            }
         }
 
         LoadGeneratedModelBounds();
@@ -68,6 +50,7 @@ public:
 
     void OnShutdown() override
     {
+        ShutdownRewardService();
         if (!sDMConfig->IsEnabled()) return;
         LOG_INFO("module", "DungeonMaster: Shutdown — {} sessions active.",
             sDungeonMasterMgr->GetActiveSessionCount());
@@ -75,6 +58,7 @@ public:
 
     void OnUpdate(uint32 diff) override
     {
+        UpdateRewardService(diff);
         if (sDMConfig->IsEnabled() || sDungeonMasterMgr->GetActiveSessionCount() > 0
             || sRoguelikeMgr->GetActiveRunCount() > 0)
         {

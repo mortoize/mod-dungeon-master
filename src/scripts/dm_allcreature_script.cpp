@@ -56,7 +56,7 @@ public:
     // guardians are left alone — they belong to the player, not the dungeon.
     void OnCreatureAddWorld(Creature* creature) override
     {
-        if (!creature || !sDMConfig->IsEnabled())
+        if (!creature)
             return;
 
         Map* map = creature->GetMap();
@@ -84,9 +84,25 @@ public:
         if (!session || !session->IsActive())
             return;
 
-        if (creature->GetLevel() == session->EffectiveLevel)
+        if (creature->GetMapId() != session->MapId || !creature->IsSummon()
+            || Expedition::IsEnvironmentHelper(session->MapId, creature->GetEntry()))
             return;
 
+        ObjectGuid summoner = creature->ToTempSummon()->GetSummonerGUID();
+        if (!summoner || !sDungeonMasterMgr->GetOwnedCreature(summoner, instanceId, owned, ownedHp))
+            return;
+
+        // A generated boss creates this passive, short-lived visual before JustSummoned
+        // can register its GUID. It is not a combat candidate or an XP/loot source.
+        if (session->ExpeditionRun && creature->GetEntry() == 16129)
+            return;
+
+        if (!HasUsableGeneratedModel(creature->GetEntry()))
+        {
+            creature->DespawnOrUnsummon(1ms);
+            return;
+        }
+        NormalizeGeneratedCombatActor(creature);
         sDungeonMasterMgr->ScaleSummonedCreature(creature, session);
     }
 

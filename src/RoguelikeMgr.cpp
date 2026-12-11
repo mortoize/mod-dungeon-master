@@ -4,22 +4,26 @@
  */
 
 #include "RoguelikeMgr.h"
-#include "DungeonMasterMgr.h"
-#include "DMConfig.h"
-#include "Player.h"
-#include "Group.h"
-#include "Creature.h"
-#include "ObjectAccessor.h"
 #include "Chat.h"
-#include "GameTime.h"
+#include "Creature.h"
+#include "DMConfig.h"
+#include "DMExpeditionRuntime.h"
+#include "DBCStores.h"
+#include "InstanceSaveMgr.h"
 #include "DatabaseEnv.h"
+#include "DungeonMasterMgr.h"
+#include "GameTime.h"
+#include "Group.h"
 #include "Log.h"
-#include "SpellAuras.h"
+#include "ObjectAccessor.h"
+#include "Player.h"
 #include "SpellAuraEffects.h"
-#include <random>
+#include "SpellAuras.h"
+
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
+#include <random>
 
 namespace DungeonMaster
 {
@@ -31,6 +35,24 @@ template<typename T>
 static T RandInt(T lo, T hi)
 {
     return std::uniform_int_distribution<T>(lo, hi)(tRng);
+}
+
+static void AccumulateFloor(RoguelikeRun& run, Session const& session, bool completed)
+{
+    run.TotalMobsKilled += session.MobsKilled;
+    run.TotalBossesKilled += session.BossesKilled;
+    for (auto const& participant : session.Players)
+    {
+        run.TotalDeaths += participant.Deaths;
+        if (auto personal = run.GetPlayerData(participant.PlayerGuid))
+        {
+            personal->MobsKilled += participant.MobsKilled;
+            personal->BossesKilled += participant.BossesKilled;
+            personal->Deaths += participant.Deaths;
+            if (completed && participant.CompletionEligible)
+                ++personal->FloorsCleared;
+        }
+    }
 }
 
 // Singleton
@@ -121,6 +143,28 @@ bool RoguelikeMgr::StartRun(Player* leader, uint32 difficultyId, uint32 themeId,
     if (!leader)
         return false;
 
+    std::string admission;
+    auto members = CollectExpeditionMembers(leader, admission);
+    if (admission.empty())
+        admission = ExpeditionGroupFailure(leader, Expedition::Mode::Party);
+
+    if (admission.empty())
+        admission = Expedition::AdmissionFailure(GetExpeditionSettings().Rules.AdmissionMinimum,
+            SnapshotExpeditionMembers(members));
+
+    if (!admission.empty())
+    {
+        ChatHandler(leader->GetSession()).SendSysMessage(admission);
+        return false;
+    }
+    for (Player* member : members)
+        if (sDungeonMasterMgr->GetSessionByPlayer(member->GetGUID()) || IsPlayerInRun(member->GetGUID())
+            || sDungeonMasterMgr->IsOnCooldown(member->GetGUID()))
+        {
+            ChatHandler(leader->GetSession()).SendSysMessage("A group member already has a run or cooldown.");
+            return false;
+        }
+
     if (!sDMConfig->IsRoguelikeEnabled())
     {
         ChatHandler(leader->GetSession()).SendSysMessage(
@@ -166,6 +210,14 @@ bool RoguelikeMgr::StartRun(Player* leader, uint32 difficultyId, uint32 themeId,
 
     // Build the run
     RoguelikeRun run;
+    run.GoldRemaining = GetExpeditionSettings().Rules.LegacyRunGoldCap;
+    run.CooldownSeconds = GetExpeditionSettings().Rules.CooldownSeconds;
+    run.MaximumBuffs = std::min<uint32>(255, sDMConfig->GetRoguelikeMaxBuffs());
+    run.HpGrowth = sDMConfig->GetRoguelikeHpScaling();
+    run.DamageGrowth = sDMConfig->GetRoguelikeDmgScaling();
+    run.ArmorGrowth = sDMConfig->GetRoguelikeArmorScaling();
+    run.ExponentialThreshold = sDMConfig->GetRoguelikeExpThreshold();
+    run.ExponentialFactor = sDMConfig->GetRoguelikeExpFactor();
     {
         std::lock_guard<std::mutex> lock(_runMutex);
         run.RunId          = _nextRunId++;
@@ -186,9 +238,31 @@ bool RoguelikeMgr::StartRun(Player* leader, uint32 difficultyId, uint32 themeId,
         run.BaseDifficultyId = diffs.empty() ? 1 : diffs[0].Id;
     }
 
+    auto selectedDifficulty = sDMConfig->GetDifficulty(run.BaseDifficultyId);
+    if (!selectedDifficulty)
+        return false;
+
+    run.DifficultySnapshot = *selectedDifficulty;
+    run.RulesSnapshot = GetExpeditionSettings().Rules;
+    run.RulesSnapshot.Emblems = GetExpeditionSettings().Emblems[0][0];
+    run.EncounterSnapshot = GetExpeditionSettings().EncounterRules;
+    run.GeometrySnapshot = GetExpeditionSettings().GeometryRules;
+    run.ThemeCatalog = sDMConfig->GetThemes();
+    run.AffixStartTier = sDMConfig->GetRoguelikeAffixStartTier();
+    run.SecondAffixTier = sDMConfig->GetRoguelikeSecondAffixTier();
+    run.ThirdAffixTier = sDMConfig->GetRoguelikeThirdAffixTier();
+    for (auto dungeon : sDMConfig->GetDungeonsForLevel(selectedDifficulty->MinLevel, selectedDifficulty->MaxLevel))
+        if (auto profile = Expedition::FindMapProfile(dungeon->MapId); profile
+            && profile->Status == Expedition::MapSupport::Adapted
+            && !GetExpeditionSettings().DisabledMaps.count(dungeon->MapId)
+            && Expedition::ChooseMapLayout(*profile, run.RunId))
+            run.MapCatalog.push_back(dungeon->MapId);
+
     // Store original positions for ALL party members
     RoguelikePlayerData ld;
     ld.PlayerGuid       = leader->GetGUID();
+    ld.RewardLevel = leader->GetLevel();
+    ld.IsBot = IsDungeonMasterBot(leader);
     ld.OriginalMapId    = leader->GetMapId();
     ld.OriginalPosition = { leader->GetPositionX(), leader->GetPositionY(),
                             leader->GetPositionZ(), leader->GetOrientation() };
@@ -209,6 +283,8 @@ bool RoguelikeMgr::StartRun(Player* leader, uint32 difficultyId, uint32 themeId,
 
                 RoguelikePlayerData md;
                 md.PlayerGuid       = m->GetGUID();
+                md.RewardLevel = m->GetLevel();
+                md.IsBot = IsDungeonMasterBot(m);
                 md.OriginalMapId    = m->GetMapId();
                 md.OriginalPosition = { m->GetPositionX(), m->GetPositionY(),
                                         m->GetPositionZ(), m->GetOrientation() };
@@ -231,8 +307,16 @@ bool RoguelikeMgr::StartRun(Player* leader, uint32 difficultyId, uint32 themeId,
         sDungeonMasterMgr->ClearCooldown(pd.PlayerGuid);
 
     // Create the DM session with the player's scaling choice
-    Session* session = sDungeonMasterMgr->CreateSession(
-        leader, run.BaseDifficultyId, themeId, mapId, run.ScaleToParty);
+    auto selectedTheme = std::find_if(run.ThemeCatalog.begin(), run.ThemeCatalog.end(),
+        [themeId](Theme const& theme) { return theme.Id == themeId; });
+    if (selectedTheme == run.ThemeCatalog.end() && !run.ThemeCatalog.empty() && !themeId)
+        selectedTheme = run.ThemeCatalog.begin() + RandInt<size_t>(0, run.ThemeCatalog.size() - 1);
+
+    if (selectedTheme == run.ThemeCatalog.end())
+        return false;
+
+    Session* session = sDungeonMasterMgr->CreateSession(leader, run.BaseDifficultyId, selectedTheme->Id,
+        mapId, run.ScaleToParty, &run.DifficultySnapshot, &*selectedTheme, &run.RulesSnapshot);
     if (!session)
     {
         ChatHandler(leader->GetSession()).SendSysMessage(
@@ -240,8 +324,17 @@ bool RoguelikeMgr::StartRun(Player* leader, uint32 difficultyId, uint32 themeId,
         return false;
     }
 
+    run.ProfileSnapshot = session->RunProfile;
+    run.MechanicCatalog = session->MechanicCatalog;
+    session->EncounterRules = run.EncounterSnapshot;
+    session->GeometryRules = run.GeometrySnapshot;
     // Tag the session as roguelike
     session->RoguelikeRunId = run.RunId;
+    run.RewardRunId = session->RunId;
+    session->ParentRunId = run.RewardRunId;
+    session->FloorEpoch = run.CurrentTier;
+    session->RunProfile.GoldCap = std::min(session->RunProfile.GoldCap, run.GoldRemaining);
+    run.GoldRemaining -= session->RunProfile.GoldCap;
     run.CurrentSessionId    = session->SessionId;
 
     // Start the dungeon
@@ -316,6 +409,29 @@ bool RoguelikeMgr::StartRun(Player* leader, uint32 difficultyId, uint32 themeId,
 }
 
 
+void RoguelikeMgr::RecordCompletedFloor(uint32 runId, Session const& session)
+{
+    std::lock_guard<std::mutex> guard(_runMutex);
+    auto found = _activeRuns.find(runId);
+    if (found == _activeRuns.end() || found->second.CurrentSessionId != session.SessionId
+        || found->second.LastRecordedFloorRunId == session.RunId)
+        return;
+
+    auto& run = found->second;
+    run.LastRecordedFloorRunId = session.RunId;
+    AccumulateFloor(run, session, true);
+    ++run.DungeonsCleared;
+    run.PreviousMapId = session.MapId;
+}
+
+void RoguelikeMgr::OnFloorLeaderChanged(uint32 runId, uint32 sessionId, ObjectGuid leader)
+{
+    std::lock_guard<std::mutex> guard(_runMutex);
+    auto found = _activeRuns.find(runId);
+    if (found != _activeRuns.end() && found->second.CurrentSessionId == sessionId && found->second.HasPlayer(leader))
+        found->second.LeaderGuid = leader;
+}
+
 void RoguelikeMgr::OnDungeonCompleted(uint32 runId, uint32 sessionId)
 {
     RoguelikeRun* run = nullptr;
@@ -333,33 +449,12 @@ void RoguelikeMgr::OnDungeonCompleted(uint32 runId, uint32 sessionId)
         return;
     }
 
-    // Copy data before cleanup invalidates the session
-    uint32 sessionMobsKilled   = 0;
-    uint32 sessionBossesKilled = 0;
-    uint32 sessionDeaths       = 0;
-    uint32 sessionMapId        = 0;
-    {
-        Session* session = sDungeonMasterMgr->GetSession(sessionId);
-        if (session)
-        {
-            sessionMobsKilled   = session->MobsKilled;
-            sessionBossesKilled = session->BossesKilled;
-            sessionMapId        = session->MapId;
-            for (const auto& pd : session->Players)
-                sessionDeaths += pd.Deaths;
+    Session* completed = sDungeonMasterMgr->GetSession(sessionId);
+    if (!completed || !Expedition::CanAdvanceFloor(completed->IsComplete(), completed->CompletionConfirmed,
+        completed->PendingRewardEvents))
+        return;
 
-            // Distribute per-floor rewards while session pointer is still valid
-            sDungeonMasterMgr->DistributeRewards(session);
-        }
-    }
-
-    // Accumulate stats
-    run->TotalMobsKilled   += sessionMobsKilled;
-    run->TotalBossesKilled += sessionBossesKilled;
-    run->TotalDeaths       += sessionDeaths;
-
-    ++run->DungeonsCleared;
-    run->PreviousMapId = sessionMapId;
+    RecordCompletedFloor(runId, *completed);
 
     // Clean up the DM session (no teleport, no cooldown)
     sDungeonMasterMgr->CleanupRoguelikeSession(sessionId, true);
@@ -370,7 +465,11 @@ void RoguelikeMgr::OnDungeonCompleted(uint32 runId, uint32 sessionId)
         _sessionToRun.erase(sessionId);
     }
 
-    // Increment tier
+    if (run->CurrentTier >= 1000000)
+    {
+        EndRun(runId, true);
+        return;
+    }
     ++run->CurrentTier;
 
     // Select new affixes
@@ -436,14 +535,18 @@ void RoguelikeMgr::OnPartyWipe(uint32 runId)
         run = &it->second;
     }
 
+    run->WipeEnding = true;
+    if (Session* pending = sDungeonMasterMgr->GetSession(run->CurrentSessionId);
+        pending && (pending->PendingRewardEvents || sDungeonMasterMgr->HasPendingLootRolls(*pending)))
+    {
+        sDungeonMasterMgr->EndSession(pending->SessionId, false);
+        return;
+    }
     // Accumulate stats from the final session
     Session* session = sDungeonMasterMgr->GetSession(run->CurrentSessionId);
     if (session)
     {
-        run->TotalMobsKilled   += session->MobsKilled;
-        run->TotalBossesKilled += session->BossesKilled;
-        for (const auto& pd : session->Players)
-            run->TotalDeaths += pd.Deaths;
+        AccumulateFloor(*run, *session, false);
     }
 
     // Announce the wipe
@@ -501,7 +604,7 @@ void RoguelikeMgr::OnPartyWipe(uint32 runId)
 
     // Set cooldowns
     for (const auto& pd : run->Players)
-        sDungeonMasterMgr->SetCooldown(pd.PlayerGuid);
+        sDungeonMasterMgr->SetCooldown(pd.PlayerGuid, run->CooldownSeconds);
 
     // Save before erase invalidates the pointer
     uint32 savedTier    = run->CurrentTier;
@@ -533,6 +636,24 @@ void RoguelikeMgr::EndRun(uint32 runId, bool announceResults)
         run = &it->second;
     }
 
+    if (run->WipeEnding)
+    {
+        OnPartyWipe(runId);
+        return;
+    }
+    if (Session* pending = sDungeonMasterMgr->GetSession(run->CurrentSessionId);
+        pending && (pending->PendingRewardEvents || sDungeonMasterMgr->HasPendingLootRolls(*pending)))
+    {
+        sDungeonMasterMgr->EndSession(pending->SessionId, false);
+        return;
+    }
+
+    if (Session* current = sDungeonMasterMgr->GetSession(run->CurrentSessionId);
+        current && current->RunId != run->LastRecordedFloorRunId)
+    {
+        AccumulateFloor(*run, *current, false);
+    }
+
     if (announceResults)
     {
         uint32 duration = static_cast<uint32>(
@@ -552,8 +673,9 @@ void RoguelikeMgr::EndRun(uint32 runId, bool announceResults)
             dm, ds);
         AnnounceToRun(*run, buf);
 
-        SaveRoguelikeLeaderboard(*run);
     }
+
+    SaveRoguelikeLeaderboard(*run);
 
     // Resurrect all dead players (skip mid-teleport players)
     for (const auto& pd : run->Players)
@@ -577,20 +699,7 @@ void RoguelikeMgr::EndRun(uint32 runId, bool announceResults)
     // Distribute roguelike rewards (scaled by tier)
     if (run->DungeonsCleared > 0)
     {
-        // Compute effective level from the leader (or first available player)
-        uint8 effectiveLevel = 1;
-        for (const auto& pd : run->Players)
-        {
-            Player* p = ObjectAccessor::FindPlayer(pd.PlayerGuid);
-            if (p) { effectiveLevel = p->GetLevel(); break; }
-        }
-
-        std::vector<ObjectGuid> guids;
-        for (const auto& pd : run->Players)
-            guids.push_back(pd.PlayerGuid);
-
-        sDungeonMasterMgr->DistributeRoguelikeRewards(
-            run->CurrentTier, effectiveLevel, guids);
+        sDungeonMasterMgr->DistributeRoguelikeRewards(run->CurrentTier, run->RewardRunId, run->GoldRemaining, run->Players);
     }
 
     // Clean up DM session if one is active
@@ -602,7 +711,7 @@ void RoguelikeMgr::EndRun(uint32 runId, bool announceResults)
 
     // Set cooldowns
     for (const auto& pd : run->Players)
-        sDungeonMasterMgr->SetCooldown(pd.PlayerGuid);
+        sDungeonMasterMgr->SetCooldown(pd.PlayerGuid, run->CooldownSeconds);
 
     // Save before erase invalidates the pointer
     uint32 savedTier    = run->CurrentTier;
@@ -697,64 +806,34 @@ uint32 RoguelikeMgr::GetActiveRunCount() const
 
 float RoguelikeMgr::GetTierHealthMultiplier(uint32 runId) const
 {
-    std::lock_guard<std::mutex> lock(_runMutex);
-    auto it = _activeRuns.find(runId);
-    if (it == _activeRuns.end()) return 1.0f;
+    std::lock_guard<std::mutex> guard(_runMutex);
+    auto found = _activeRuns.find(runId);
+    if (found == _activeRuns.end())
+        return 1;
 
-    uint32 tier = it->second.CurrentTier;
-    if (tier <= 1) return 1.0f;
-
-    float baseScale = sDMConfig->GetRoguelikeHpScaling();
-    uint32 expThresh = sDMConfig->GetRoguelikeExpThreshold();
-    float  expFactor = sDMConfig->GetRoguelikeExpFactor();
-
-    if (tier <= expThresh)
-        return 1.0f + (tier - 1) * baseScale;
-
-    // Exponential scaling past threshold
-    float linearPart = (expThresh - 1) * baseScale;
-    float expPart    = 0.0f;
-    for (uint32 t = expThresh; t < tier; ++t)
-        expPart += baseScale * std::pow(expFactor, static_cast<float>(t - expThresh + 1));
-
-    return 1.0f + linearPart + expPart;
+    auto const& run = found->second;
+    return Expedition::LegacyFloorScale(run.CurrentTier, run.HpGrowth, run.ExponentialThreshold, run.ExponentialFactor);
 }
 
 float RoguelikeMgr::GetTierDamageMultiplier(uint32 runId) const
 {
-    std::lock_guard<std::mutex> lock(_runMutex);
-    auto it = _activeRuns.find(runId);
-    if (it == _activeRuns.end()) return 1.0f;
+    std::lock_guard<std::mutex> guard(_runMutex);
+    auto found = _activeRuns.find(runId);
+    if (found == _activeRuns.end())
+        return 1;
 
-    uint32 tier = it->second.CurrentTier;
-    if (tier <= 1) return 1.0f;
-
-    float baseScale = sDMConfig->GetRoguelikeDmgScaling();
-    uint32 expThresh = sDMConfig->GetRoguelikeExpThreshold();
-    float  expFactor = sDMConfig->GetRoguelikeExpFactor();
-
-    if (tier <= expThresh)
-        return 1.0f + (tier - 1) * baseScale;
-
-    float linearPart = (expThresh - 1) * baseScale;
-    float expPart    = 0.0f;
-    for (uint32 t = expThresh; t < tier; ++t)
-        expPart += baseScale * std::pow(expFactor, static_cast<float>(t - expThresh + 1));
-
-    return 1.0f + linearPart + expPart;
+    auto const& run = found->second;
+    return Expedition::LegacyFloorScale(run.CurrentTier, run.DamageGrowth, run.ExponentialThreshold, run.ExponentialFactor);
 }
 
 float RoguelikeMgr::GetTierArmorMultiplier(uint32 runId) const
 {
-    std::lock_guard<std::mutex> lock(_runMutex);
-    auto it = _activeRuns.find(runId);
-    if (it == _activeRuns.end()) return 1.0f;
+    std::lock_guard<std::mutex> guard(_runMutex);
+    auto found = _activeRuns.find(runId);
+    if (found == _activeRuns.end())
+        return 1;
 
-    uint32 tier = it->second.CurrentTier;
-    if (tier <= 1) return 1.0f;
-
-    float baseScale = sDMConfig->GetRoguelikeArmorScaling();
-    return 1.0f + (tier - 1) * baseScale;   // Armor scales linearly only
+    return Expedition::LegacyFloorScale(found->second.CurrentTier, found->second.ArmorGrowth, UINT32_MAX, 1);
 }
 
 void RoguelikeMgr::GetAffixMultipliers(
@@ -821,13 +900,8 @@ std::string RoguelikeMgr::GetActiveAffixNames(uint32 runId) const
     return result;
 }
 
-// Buff system (+10% all stats per stack via direct stat modification)
-// In 3.3.5 clients, spell tooltips are hardcoded in the DBC and can't be updated
-// Buff system (+10% all stats per stack via BoK aura with visual stack count)
-// SetStackAmount(n) both displays the stack number on the buff icon AND
-// auto-multiplies the base 10% effect by n (so 3 stacks = 30%).
-
-static constexpr uint32 BUFF_SPELL_ID = 25898;  // Greater Blessing of Kings
+// A module-owned aura keeps progression separate from normal paladin blessings.
+static constexpr uint32 BUFF_SPELL_ID = 60000;
 
 void RoguelikeMgr::ApplyBuffAura(Player* player, uint32 stacks)
 {
@@ -839,9 +913,26 @@ void RoguelikeMgr::ApplyBuffAura(Player* player, uint32 stacks)
     Aura* aura = player->AddAura(BUFF_SPELL_ID, player);
     if (aura)
     {
-        aura->SetStackAmount(static_cast<uint8>(stacks));
+        aura->SetStackAmount(uint8(std::min<uint32>(255, stacks)));
         aura->SetMaxDuration(-1);
         aura->SetDuration(-1);
+    }
+}
+
+void RoguelikeMgr::RecordCompletedFloorRecipient(uint32 runId, ObjectGuid player, uint8 level,
+    std::array<std::vector<uint32>, 3> choices)
+{
+    std::lock_guard<std::mutex> guard(_runMutex);
+    auto found = _activeRuns.find(runId);
+    if (found == _activeRuns.end())
+        return;
+
+    if (auto participant = found->second.GetPlayerData(player))
+    {
+        participant->EarnedCompletion = true;
+        participant->RewardLevel = level;
+        participant->LastCompletedTier = found->second.CurrentTier;
+        participant->RewardChoices = std::move(choices);
     }
 }
 
@@ -855,7 +946,7 @@ void RoguelikeMgr::IncrementBuffStacks(uint32 runId)
         run = &it->second;
     }
 
-    ++run->BuffStacks;
+    run->BuffStacks = std::min(run->MaximumBuffs, run->BuffStacks + 1);
 
     for (const auto& pd : run->Players)
     {
@@ -897,9 +988,9 @@ void RoguelikeMgr::SelectAffixesForTier(RoguelikeRun& run)
 {
     run.ActiveAffixes.clear();
 
-    uint32 affixStart  = sDMConfig->GetRoguelikeAffixStartTier();
-    uint32 secondAffix = sDMConfig->GetRoguelikeSecondAffixTier();
-    uint32 thirdAffix  = sDMConfig->GetRoguelikeThirdAffixTier();
+    uint32 affixStart = run.AffixStartTier;
+    uint32 secondAffix = run.SecondAffixTier;
+    uint32 thirdAffix = run.ThirdAffixTier;
 
     if (run.CurrentTier < affixStart || _affixDefs.empty())
         return;
@@ -924,33 +1015,37 @@ void RoguelikeMgr::SelectAffixesForTier(RoguelikeRun& run)
 
 // DUNGEON SELECTION
 
-uint32 RoguelikeMgr::SelectRandomDungeon(const RoguelikeRun& run) const
+uint32 RoguelikeMgr::SelectRandomDungeon(RoguelikeRun const& run) const
 {
-    const DifficultyTier* diff = sDMConfig->GetDifficulty(run.BaseDifficultyId);
-    if (!diff)
+    std::vector<DungeonInfo> catalog;
+    for (uint32 mapId : run.MapCatalog)
     {
-        // Fallback: use broadest range
-        auto dgs = sDMConfig->GetDungeonsForLevel(1, 80);
-        if (dgs.empty()) return 0;
-        return dgs[RandInt<size_t>(0, dgs.size() - 1)]->MapId;
+        DungeonInfo info;
+        info.MapId = mapId;
+        catalog.push_back(info);
     }
-
-    auto dgs = sDMConfig->GetDungeonsForLevel(diff->MinLevel, diff->MaxLevel);
-    if (dgs.empty()) return 0;
-
-    // Try to avoid repeating the same dungeon
-    if (dgs.size() > 1 && run.PreviousMapId != 0)
+    std::vector<DungeonInfo const*> candidates;
+    for (auto const& dungeon : catalog)
+        candidates.push_back(&dungeon);
+    std::erase_if(candidates, [&](DungeonInfo const* dungeon)
     {
-        std::vector<const DungeonInfo*> filtered;
-        for (const auto* d : dgs)
-            if (d->MapId != run.PreviousMapId)
-                filtered.push_back(d);
+        Difficulty native = REGULAR_DIFFICULTY;
+        if (!GetDownscaledMapDifficultyData(dungeon->MapId, native))
+            return true;
 
-        if (!filtered.empty())
-            return filtered[RandInt<size_t>(0, filtered.size() - 1)]->MapId;
-    }
+        for (auto const& participant : run.Players)
+        {
+            Player* player = ObjectAccessor::FindPlayer(participant.PlayerGuid);
+            if (!player || sInstanceSaveMgr->PlayerGetBoundInstance(participant.PlayerGuid, dungeon->MapId, native)
+                || !player->Satisfy(sObjectMgr->GetAccessRequirement(dungeon->MapId, native), dungeon->MapId, false))
+                return true;
+        }
+        return false;
+    });
+    if (candidates.size() > 1)
+        std::erase_if(candidates, [&](auto dungeon) { return dungeon->MapId == run.PreviousMapId; });
 
-    return dgs[RandInt<size_t>(0, dgs.size() - 1)]->MapId;
+    return candidates.empty() ? 0 : candidates[RandInt<size_t>(0, candidates.size() - 1)]->MapId;
 }
 
 // Transition between dungeons
@@ -982,6 +1077,24 @@ bool RoguelikeMgr::TransitionToNextDungeon(RoguelikeRun& run)
         return false;
     }
 
+    if (Group* group = leader->GetGroup())
+    {
+        if (!run.HasPlayer(group->GetLeaderGUID()))
+            return false;
+
+        for (auto const& slot : group->GetMemberSlots())
+            if (!run.HasPlayer(slot.guid))
+                return false;
+
+        leader = ObjectAccessor::FindPlayer(group->GetLeaderGUID());
+        if (!leader)
+            return false;
+
+        run.LeaderGuid = leader->GetGUID();
+    }
+    else if (run.Players.size() > 1)
+        return false;
+
     // Clear cooldowns (EndSession might have set them)
     for (const auto& pd : run.Players)
         sDungeonMasterMgr->ClearCooldown(pd.PlayerGuid);
@@ -990,14 +1103,19 @@ bool RoguelikeMgr::TransitionToNextDungeon(RoguelikeRun& run)
     uint32 themeId = run.ThemeId;
     if (themeId == 0)
     {
-        const auto& themes = sDMConfig->GetThemes();
+        auto const& themes = run.ThemeCatalog;
         if (!themes.empty())
             themeId = themes[RandInt<size_t>(0, themes.size() - 1)].Id;
     }
 
     // Create the new DM session
-    Session* session = sDungeonMasterMgr->CreateSession(
-        leader, run.BaseDifficultyId, themeId, mapId, run.ScaleToParty);
+    auto theme = std::find_if(run.ThemeCatalog.begin(), run.ThemeCatalog.end(),
+        [themeId](Theme const& candidate) { return candidate.Id == themeId; });
+    if (theme == run.ThemeCatalog.end())
+        return false;
+
+    Session* session = sDungeonMasterMgr->CreateSession(leader, run.BaseDifficultyId, themeId,
+        mapId, run.ScaleToParty, &run.DifficultySnapshot, &*theme, &run.RulesSnapshot);
     if (!session)
     {
         LOG_ERROR("module", "RoguelikeMgr: Failed to create session for run {} tier {}",
@@ -1005,15 +1123,32 @@ bool RoguelikeMgr::TransitionToNextDungeon(RoguelikeRun& run)
         return false;
     }
 
+    session->RunProfile = run.ProfileSnapshot;
+    session->MechanicCatalog = run.MechanicCatalog;
+    session->EncounterRules = run.EncounterSnapshot;
+    session->GeometryRules = run.GeometrySnapshot;
     // Tag as roguelike
     session->RoguelikeRunId = run.RunId;
-    run.CurrentSessionId    = session->SessionId;
+    session->ParentRunId = run.RewardRunId;
+    session->FloorEpoch = run.CurrentTier;
+    session->RunProfile.GoldCap = std::min(session->RunProfile.GoldCap, run.GoldRemaining);
+    run.GoldRemaining -= session->RunProfile.GoldCap;
+    run.CurrentSessionId = session->SessionId;
 
     // Register session mapping
     {
         std::lock_guard<std::mutex> lock(_runMutex);
         _sessionToRun[session->SessionId] = run.RunId;
     }
+
+    for (auto& participant : session->Players)
+        if (auto original = run.GetPlayerData(participant.PlayerGuid))
+        {
+            participant.ReturnMapId = original->OriginalMapId;
+            participant.ReturnPosition = original->OriginalPosition;
+            participant.ReturnCaptured = true;
+            original->HighestAttemptedTier = std::max(original->HighestAttemptedTier, run.CurrentTier);
+        }
 
     // Start and teleport
     if (!sDungeonMasterMgr->StartDungeon(session))
@@ -1108,49 +1243,47 @@ void RoguelikeMgr::Update(uint32 diff)
     _updateTimer = 0;
 
     std::vector<uint32> toAbandon;
-
+    std::vector<RoguelikeRun> snapshots;
     {
         std::lock_guard<std::mutex> lock(_runMutex);
+        for (auto const& [id, run] : _activeRuns)
+            snapshots.push_back(run);
+    }
+    // Never hold the Rogue mutex while acquiring the session mutex: death hooks
+    // acquire session ownership before recording Rogue participation.
+    for (auto const& run : snapshots)
+    {
+        uint64 now = GameTime::GetGameTime().count();
+        if (run.TransitionStartTime && now - run.TransitionStartTime < 30)
+            continue;
 
-        for (auto& [rid, run] : _activeRuns)
+        Session* floor = sDungeonMasterMgr->GetSession(run.CurrentSessionId);
+        // Every private floor uses the manager's human-presence EmptyGrace policy.
+        // Only a genuinely floorless run uses this orphan fallback.
+        if (!floor)
         {
-            // ---- Transition grace period ----
-            if (run.TransitionStartTime > 0)
-            {
-                uint64 elapsed = GameTime::GetGameTime().count() - run.TransitionStartTime;
-                if (elapsed < 30)
-                    continue;   // still in grace window
-                // Grace expired — clear flag so normal detection resumes
-                run.TransitionStartTime = 0;
-            }
-
-            // ---- Abandoned detection: all players offline ----
             bool anyOnline = false;
-            for (const auto& pd : run.Players)
-            {
-                Player* p = ObjectAccessor::FindPlayer(pd.PlayerGuid);
-                if (p && p->IsInWorld()) { anyOnline = true; break; }
-            }
+            for (auto const& participant : run.Players)
+                if (Player* player = ObjectAccessor::FindPlayer(participant.PlayerGuid); player && player->IsInWorld())
+                    anyOnline = true;
 
             if (!anyOnline)
             {
-                toAbandon.push_back(rid);
+                toAbandon.push_back(run.RunId);
                 continue;
             }
-
-            // ---- Re-apply buff aura after death ----
-            if (run.State == RoguelikeRunState::Active && run.BuffStacks > 0)
-            {
-                for (const auto& pd : run.Players)
-                {
-                    Player* p = ObjectAccessor::FindPlayer(pd.PlayerGuid);
-                    if (!p || !p->IsInWorld() || !p->IsAlive()) continue;
-
-                    if (!p->HasAura(BUFF_SPELL_ID))
-                        ApplyBuffAura(p, run.BuffStacks);
-                }
-            }
         }
+        if (run.State == RoguelikeRunState::Active && run.BuffStacks)
+            for (auto const& participant : run.Players)
+                if (Player* player = ObjectAccessor::FindPlayer(participant.PlayerGuid);
+                    player && player->IsInWorld() && player->IsAlive())
+                {
+                    if (!floor || !Expedition::SameInstance(floor->MapId, floor->InstanceId,
+                        player->GetMapId(), player->GetInstanceId()))
+                        player->RemoveAurasDueToSpell(BUFF_SPELL_ID);
+                    else if (!player->HasAura(BUFF_SPELL_ID))
+                        ApplyBuffAura(player, run.BuffStacks);
+                }
     }
 
     for (uint32 rid : toAbandon)
@@ -1311,14 +1444,12 @@ void RoguelikeMgr::UpdateRoguelikePlayerStats(const RoguelikeRun& run)
             std::lock_guard<std::mutex> lock(_rlStatsMutex);
             auto& ps = _roguelikeStats[guidLow];
             ps.TotalRuns++;
-            if (run.CurrentTier > ps.HighestTier)
-                ps.HighestTier = run.CurrentTier;
-            if (run.DungeonsCleared > ps.MostFloorsCleared)
-                ps.MostFloorsCleared = run.DungeonsCleared;
-            ps.TotalFloorsCleared += run.DungeonsCleared;
-            ps.TotalMobsKilled    += run.TotalMobsKilled;
-            ps.TotalBossesKilled  += run.TotalBossesKilled;
-            ps.TotalDeaths        += run.TotalDeaths;
+            ps.HighestTier = std::max(ps.HighestTier, pd.HighestAttemptedTier);
+            ps.MostFloorsCleared = std::max(ps.MostFloorsCleared, pd.FloorsCleared);
+            ps.TotalFloorsCleared += pd.FloorsCleared;
+            ps.TotalMobsKilled += pd.MobsKilled;
+            ps.TotalBossesKilled += pd.BossesKilled;
+            ps.TotalDeaths += pd.Deaths;
             if (duration > ps.LongestRunTime)
                 ps.LongestRunTime = duration;
         }
@@ -1330,13 +1461,17 @@ void RoguelikeMgr::UpdateRoguelikePlayerStats(const RoguelikeRun& run)
             ps = _roguelikeStats[guidLow];
         }
 
-        char query[512];
+        char query[1024];
         snprintf(query, sizeof(query),
-            "REPLACE INTO dm_roguelike_player_stats "
+            "INSERT INTO dm_roguelike_player_stats "
             "(guid, total_runs, highest_tier, most_floors_cleared, "
             "total_floors_cleared, total_mobs_killed, total_bosses_killed, "
             "total_deaths, longest_run_time) "
-            "VALUES (%u, %u, %u, %u, %u, %u, %u, %u, %u)",
+            "VALUES (%u, %u, %u, %u, %u, %u, %u, %u, %u) "
+            "ON DUPLICATE KEY UPDATE total_runs=VALUES(total_runs),highest_tier=VALUES(highest_tier),"
+            "most_floors_cleared=VALUES(most_floors_cleared),total_floors_cleared=VALUES(total_floors_cleared),"
+            "total_mobs_killed=VALUES(total_mobs_killed),total_bosses_killed=VALUES(total_bosses_killed),"
+            "total_deaths=VALUES(total_deaths),longest_run_time=VALUES(longest_run_time)",
             guidLow, ps.TotalRuns, ps.HighestTier, ps.MostFloorsCleared,
             ps.TotalFloorsCleared, ps.TotalMobsKilled, ps.TotalBossesKilled,
             ps.TotalDeaths, ps.LongestRunTime);

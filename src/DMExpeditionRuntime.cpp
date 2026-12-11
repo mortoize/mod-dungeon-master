@@ -4,6 +4,7 @@
 #include "Config.h"
 #include "DBCStores.h"
 #include "DMConfig.h"
+#include "DMRewardService.h"
 #include "DatabaseEnv.h"
 #include "DungeonMasterMgr.h"
 #include "GameTime.h"
@@ -16,6 +17,8 @@
 #include "ObjectAccessor.h"
 #include "ObjectMgr.h"
 #include "Player.h"
+#include "PlayerbotMgr.h"
+#include "PublicEncounterHazards.h"
 #include "Random.h"
 #include "RoguelikeMgr.h"
 #include "WorldSession.h"
@@ -34,21 +37,127 @@ std::mutex ReservationMutex;
 std::unordered_set<uint32> ReservedInstances;
 }
 
+bool IsDungeonMasterBot(Player* player) { return player && sPlayerbotsMgr.GetPlayerbotAI(player); }
+
 ExpeditionSettings const& GetExpeditionSettings() { return Settings; }
 
 void LoadExpeditionSettings()
 {
+    Settings.Rules.Valid = true;
     Settings.Enabled = sConfigMgr->GetOption<bool>("DungeonMaster.Expedition.Enable", true, false);
     Settings.EmptyGraceSeconds = sConfigMgr->GetOption<uint32>(
         "DungeonMaster.Expedition.EmptyGraceSeconds", 900, false);
     if (Settings.EmptyGraceSeconds < 30 || Settings.EmptyGraceSeconds > 7200)
         Settings.EmptyGraceSeconds = 900;
 
+    uint32 minimum = sConfigMgr->GetOption<uint32>("DungeonMaster.Admission.MinLevel", 10, false);
+    if (minimum < 1 || minimum > 80)
+    {
+        LOG_ERROR("module", "DungeonMaster: Admission.MinLevel outside 1-80; using 10");
+        minimum = 10;
+    }
+    Settings.Rules.AdmissionMinimum = uint8(minimum);
+    Settings.Rules.TimeLimitSeconds = sDMConfig->IsTimeLimitEnabled() ? sDMConfig->GetTimeLimitMinutes() * MINUTE : 0;
+    Settings.Rules.LegacyBossCount = sDMConfig->GetBossCount();
+    Settings.Rules.RogueTransitionDelaySeconds = sDMConfig->GetRoguelikeTransitionDelay();
+    Settings.Rules.LegacyRunGoldCap = sConfigMgr->GetOption<uint32>(
+        "DungeonMaster.Roguelike.GoldCapCopper", 100000000, false);
+    if (Settings.Rules.LegacyRunGoldCap > 100000000)
+    {
+        LOG_ERROR("module", "DungeonMaster: Roguelike.GoldCapCopper outside 0-100000000; using100000000");
+        Settings.Rules.LegacyRunGoldCap = 100000000;
+    }
+    Settings.Rules.CooldownSeconds = sDMConfig->GetCooldownMinutes() * MINUTE;
+    Settings.Rules.CompletionDelaySeconds = sDMConfig->GetCompletionTeleportDelay();
+    Settings.Rules.EmptyGraceSeconds = Settings.EmptyGraceSeconds;
+    Settings.Rules.RespawnAtStart = sDMConfig->ShouldRespawnAtStart();
+    Settings.Rules.AnnounceCompletion = sDMConfig->ShouldAnnounceCompletion();
+    Settings.Rules.MaximumWipes = sDMConfig->GetMaxWipes();
+    Settings.Rules.BossHealthMultiplier = sDMConfig->GetBossHealthMult();
+    Settings.Rules.BossDamageMultiplier = sDMConfig->GetBossDamageMult();
+    Settings.Rules.EliteHealthMultiplier = sDMConfig->GetEliteHealthMult();
+    Settings.Rules.EliteDamageMultiplier = sDMConfig->GetEliteDamageMult();
+    Settings.Rules.ExperienceMultiplier = sDMConfig->GetXPMultiplier();
+    Settings.Rules.SoloMultiplier = sDMConfig->GetSoloMultiplier();
+    Settings.Rules.PerPlayerHealth = sDMConfig->GetPerPlayerHealthMult();
+    Settings.Rules.PerPlayerDamage = sDMConfig->GetPerPlayerDamageMult();
+    Settings.Rules.CompletionRareChance = sDMConfig->GetRareChance();
+    Settings.Rules.CompletionEpicChance = sDMConfig->GetEpicChance();
+    Settings.Rules.RareHealthMultiplier = sDMConfig->GetRareHealthMult();
+    Settings.Rules.RareDamageMultiplier = sDMConfig->GetRareDamageMult();
+    Settings.Rules.AggroRadius = sDMConfig->GetAggroRadius();
+    Settings.Rules.RecentEntryLimit = sDMConfig->GetRecentCreatureEntries();
+    Settings.Rules.ItemChance = sDMConfig->GetItemChance();
+    Settings.Rules.EliteChance = sDMConfig->GetEliteChance();
+    Settings.Rules.RareChance = sDMConfig->GetRareSpawnChance();
+    Settings.Rules.GoldBase = sDMConfig->GetBaseGold();
+    Settings.Rules.GoldPerMob = sDMConfig->GetGoldPerMob();
+    Settings.Rules.GoldPerBoss = sDMConfig->GetGoldPerBoss();
+    for (uint32 type = 0; type < Settings.Rules.ModelScales.size(); ++type)
+        Settings.Rules.ModelScales[type] = sDMConfig->GetVisualScaleForCreatureType(type);
+    auto phaseOption = [&](char const* name, uint8 defaultValue)
+    {
+        uint32 value = sConfigMgr->GetOption<uint32>(std::string("DungeonMaster.Boss.Phases.") + name,
+            defaultValue, false);
+        return uint8(std::min(value, 255u));
+    };
+    auto& phases = Settings.EncounterRules;
+    phases.MinimumPhases = phaseOption("Minimum", 1);
+    phases.MaximumPhases = phaseOption("Maximum", 3);
+    phases.MinimumThreshold = phaseOption("MinimumHP", 15);
+    phases.MaximumThreshold = phaseOption("MaximumHP", 85);
+    phases.MinimumThresholdGap = phaseOption("MinimumGap", 20);
+    std::string phaseFailure = Expedition::ValidateEncounterSettings(phases);
+    if (!phaseFailure.empty())
+    {
+        Settings.Enabled = false;
+        Settings.Rules.Valid = false;
+        LOG_ERROR("module", "DungeonMaster: invalid boss phase configuration: {}", phaseFailure);
+    }
+    auto& geometry = Settings.GeometryRules;
+    geometry.NarrowBossHeight = sConfigMgr->GetOption<float>("DungeonMaster.Geometry.NarrowBossHeight", 4, false);
+    geometry.MediumBossHeight = sConfigMgr->GetOption<float>("DungeonMaster.Geometry.MediumBossHeight", 7, false);
+    geometry.LargeBossHeight = sConfigMgr->GetOption<float>("DungeonMaster.Geometry.LargeBossHeight", 12, false);
+    geometry.TrashHeight = sConfigMgr->GetOption<float>("DungeonMaster.Geometry.TrashHeight", 3.2f, false);
+    if (!std::isfinite(geometry.NarrowBossHeight) || !std::isfinite(geometry.MediumBossHeight)
+        || !std::isfinite(geometry.LargeBossHeight) || !std::isfinite(geometry.TrashHeight)
+        || geometry.NarrowBossHeight < 2 || geometry.MediumBossHeight < geometry.NarrowBossHeight
+        || geometry.LargeBossHeight < geometry.MediumBossHeight || geometry.LargeBossHeight > 20
+        || geometry.TrashHeight < 1 || geometry.TrashHeight > 6)
+    {
+        Settings.Enabled = false;
+        Settings.Rules.Valid = false;
+        LOG_ERROR("module", "DungeonMaster: invalid geometry heights; new expedition admission disabled");
+    }
+
     Settings.TeleportCooldownSeconds = 5;
     Settings.MaximumMobs = sConfigMgr->GetOption<uint32>("DungeonMaster.Expedition.MaximumMobs", 160, false);
     if (Settings.MaximumMobs < 10 || Settings.MaximumMobs > 300)
         Settings.MaximumMobs = 160;
 
+    Settings.Rules.MaximumMobs = Settings.MaximumMobs;
+    Settings.BossCounts.clear();
+    Settings.DisabledMaps.clear();
+    for (auto const& map : Expedition::MapProfiles())
+    {
+        std::string key = "DungeonMaster.Maps." + std::to_string(map.MapId) + ".";
+        uint32 minimum = sConfigMgr->GetOption<uint32>(key + "BossMinimum", 0, false);
+        uint32 maximum = sConfigMgr->GetOption<uint32>(key + "BossMaximum", 0, false);
+        if (!minimum && !maximum)
+            continue;
+
+        bool valid = minimum && minimum <= maximum && map.MapId != 533;
+        for (auto const& layout : map.Layouts)
+            valid = valid && maximum <= layout.Encounters.size();
+
+        if (!valid)
+        {
+            Settings.DisabledMaps.insert(map.MapId);
+            LOG_ERROR("module", "DungeonMaster: invalid boss count interval for map {}; map disabled", map.MapId);
+        }
+        else
+            Settings.BossCounts[map.MapId] = {minimum, maximum};
+    }
     char const* modes[] = {"Party", "Raid10", "Raid25"};
     char const* tiers[] = {"Normal", "Heroic", "Mythic"};
     for (uint32 m = 0; m < 3; ++m)
@@ -94,6 +203,30 @@ void LoadExpeditionSettings()
                 LOG_ERROR("module", "DungeonMaster: Invalid expedition profile {}{}; disabled", key, "");
             }
             Settings.Profiles[m][t] = p;
+            auto emblem = Expedition::DefaultEmblemRule(Expedition::Mode(m));
+            emblem.Enabled = sConfigMgr->GetOption<bool>("DungeonMaster.Rewards.Emblems.Enable", true, false);
+            emblem.BotRecipients = sConfigMgr->GetOption<bool>(
+                "DungeonMaster.Rewards.Emblems.BotRecipients", false, false);
+            auto levelOption = [&](char const* name)
+            {
+                uint32 value = sConfigMgr->GetOption<uint32>(
+                    std::string("DungeonMaster.Rewards.Emblems.") + name, 80, false);
+                return uint8(value >= 1 && value <= 80 ? value : 80);
+            };
+            emblem.MinimumEncounterLevel = levelOption("MinEncounterLevel");
+            emblem.MinimumPlayerLevel = levelOption("MinPlayerLevel");
+            std::string modeKey = std::string("DungeonMaster.Rewards.Emblems.") + modes[m] + ".";
+            emblem.Item = sConfigMgr->GetOption<uint32>(modeKey + "Item", emblem.Item, false);
+            std::string rewardKey = modeKey + tiers[t] + ".";
+            emblem.PerBoss = sConfigMgr->GetOption<uint32>(rewardKey + "PerBoss", 1, false);
+            emblem.Completion = sConfigMgr->GetOption<uint32>(rewardKey + "Completion", 2, false);
+            emblem.DailyCap = sConfigMgr->GetOption<uint32>("DungeonMaster.Rewards.Emblems.DailyCap", 0, false);
+            if (emblem.PerBoss > 100 || emblem.Completion > 100 || emblem.DailyCap > 10000)
+            {
+                emblem.Enabled = false;
+                LOG_ERROR("module", "DungeonMaster: invalid emblem reward {}{}; disabled", modeKey, tiers[t]);
+            }
+            Settings.Emblems[m][t] = emblem;
         }
 }
 
@@ -109,6 +242,12 @@ Expedition::Profile GetExpeditionProfile(Expedition::Mode mode, Expedition::Tier
     Expedition::Profile invalid;
     invalid.Enabled = false;
     return invalid;
+}
+
+std::string ExpeditionAdmissionFailure(Expedition::Profile const& profile, Expedition::Snapshot const& snapshot)
+{
+    std::string failure = Expedition::AdmissionFailure(Settings.Rules.AdmissionMinimum, snapshot);
+    return failure.empty() ? Expedition::EntryFailure(profile, snapshot) : failure;
 }
 
 bool IsExpeditionInstance(uint32 instanceId)
@@ -203,10 +342,13 @@ std::vector<Player*> CollectExpeditionMembers(Player* leader, std::string& failu
             failure = "Every member must leave the Dungeon Finder queue before starting an expedition.";
 
         if (!member->IsInWorld() || !member->IsAlive() || member->IsInCombat()
-            || member->IsBeingTeleported() || member->GetMap()->Instanceable() || member->GetVehicle())
+            || member->IsBeingTeleported() || member->IsFalling() || member->GetMap()->Instanceable()
+            || member->GetVehicle() || member->GetCharm())
             failure = "All members must be alive, outside instances, out of combat and ready to teleport.";
     }
 
+    std::sort(players.begin(), players.end(), [](Player* left, Player* right)
+        { return left->GetGUID() < right->GetGUID(); });
     return players;
 }
 
@@ -232,10 +374,10 @@ Session* DungeonMasterMgr::CreateExpedition(Player* leader, Expedition::Mode mod
 
     auto profile = GetExpeditionProfile(mode, tier);
     auto snapshot = SnapshotExpeditionMembers(players);
-    if (!Settings.Enabled || !sDMConfig->IsEnabled())
+    if (!Settings.Enabled || !sDMConfig->IsEnabled() || !RewardServiceReady())
         error = "Random expeditions are disabled.";
     else
-        error = Expedition::EntryFailure(profile, snapshot);
+        error = ExpeditionAdmissionFailure(profile, snapshot);
 
     if (!error.empty())
         return nullptr;
@@ -254,14 +396,13 @@ Session* DungeonMasterMgr::CreateExpedition(Player* leader, Expedition::Mode mod
     std::vector<uint32> maps;
     bool raid = mode != Expedition::Mode::Party;
     Difficulty requested = mode == Expedition::Mode::Raid25 ? RAID_DIFFICULTY_25MAN_NORMAL : REGULAR_DIFFICULTY;
-    static std::unordered_set<uint32> const safePartyMaps =
-        {36, 389, 33, 34, 47, 129, 209, 289, 329, 543, 542, 547, 546, 557, 558, 556,
-         555, 540, 553, 554, 574, 576, 600, 604, 599, 602, 575, 632};
-    for (auto const& dungeon : sDMConfig->GetDungeons())
+    for (auto const& dungeon : Expedition::MapProfiles())
     {
         auto entry = sMapStore.LookupEntry(dungeon.MapId);
-        if (!entry || entry->IsRaid() != raid
-            || (!raid && !safePartyMaps.count(dungeon.MapId)))
+        auto layout = Expedition::ChooseMapLayout(dungeon, seed);
+        if (!entry || entry->IsRaid() != raid || !sDMConfig->IsDungeonAllowed(dungeon.MapId)
+            || dungeon.Status != Expedition::MapSupport::Adapted || Settings.DisabledMaps.count(dungeon.MapId) || !layout
+            || !Expedition::ValidateMapLayout(dungeon, *layout).empty())
             continue;
 
         Difficulty native = requested;
@@ -303,7 +444,8 @@ Session* DungeonMasterMgr::CreateExpedition(Player* leader, Expedition::Mode mod
         error = "The Dungeon Master is not ready to create another expedition.";
         return nullptr;
     }
-    uint32 themeId = themes[rng.Next(uint32(themes.size()))]->Id;
+    Expedition::RandomStream themeRandom(seed, 0x5448454d4553ULL);
+    uint32 themeId = themes[themeRandom.Next(uint32(themes.size()))]->Id;
     auto const& difficulties = sDMConfig->GetDifficulties();
     if (difficulties.empty())
         return nullptr;
@@ -315,6 +457,10 @@ Session* DungeonMasterMgr::CreateExpedition(Player* leader, Expedition::Mode mod
         return nullptr;
     }
     session->ExpeditionRun = true;
+    session->Rules = Settings.Rules;
+    session->EncounterRules = Settings.EncounterRules;
+    session->GeometryRules = Settings.GeometryRules;
+    session->Rules.Emblems = Settings.Emblems[uint32(mode)][uint32(tier)];
     session->RunProfile = profile;
     session->RunSnapshot = snapshot;
     session->EffectiveLevel = uint8(std::round(snapshot.AverageLevel));
@@ -322,20 +468,94 @@ Session* DungeonMasterMgr::CreateExpedition(Player* leader, Expedition::Mode mod
     session->LevelBandMax = session->EffectiveLevel;
     session->LootLimits = Expedition::ResolveLootBand(profile, session->EffectiveLevel);
     session->Seed = seed;
+    session->RunId = seed ? seed : 1;
+    auto mapProfile = Expedition::FindMapProfile(mapId);
+    auto layout = mapProfile ? Expedition::ChooseMapLayout(*mapProfile, seed) : nullptr;
+    if (!layout)
+    {
+        error = "The selected map has no supported connected layout.";
+        EndSession(session->SessionId, false);
+        return nullptr;
+    }
+    session->LayoutId = layout->Id;
+    auto count = Settings.BossCounts.find(mapId);
+    session->Encounters = count == Settings.BossCounts.end() ? Expedition::SelectEncounterAnchors(*layout, seed)
+        : Expedition::SelectEncounterAnchors(*layout, seed, count->second.first, count->second.second);
+    if (session->Encounters.empty())
+    {
+        error = "The selected boss count cannot preserve a valid route.";
+        EndSession(session->SessionId, false);
+        return nullptr;
+    }
     session->ContentRandom = Expedition::RandomStream(seed, 0x434f4e54454e54ULL);
     session->LootRandom = Expedition::RandomStream(seed, 0x4c4f4f54ULL);
+    if (!StartDungeon(session) || !TeleportPartyIn(session))
+    {
+        error = "An expedition teleport failed. Your group has been returned safely.";
+        EndSession(session->SessionId, false);
+        return nullptr;
+    }
+    LOG_INFO("module", "DungeonMaster: expedition {} seed={} mode={} tier={} level={} ilvl={:.1f} instance={}",
+        session->SessionId, seed, Expedition::ModeName(mode), Expedition::TierName(tier),
+        session->EffectiveLevel, snapshot.AverageItemLevel, session->InstanceId);
+    return session;
+}
+
+bool DungeonMasterMgr::ReservePrivateInstance(Session& run, std::string& error)
+{
+    Session* session = &run;
+    if (session->InstanceId)
+        return IsExpeditionInstance(session->InstanceId);
+
+    uint32 mapId = session->MapId;
+    bool raid = session->RunProfile.RunMode != Expedition::Mode::Party;
+    Difficulty requested = session->RunProfile.RunMode == Expedition::Mode::Raid25
+        ? RAID_DIFFICULTY_25MAN_NORMAL : REGULAR_DIFFICULTY;
     Difficulty native = requested;
-    GetDownscaledMapDifficultyData(mapId, native);
+    auto difficulty = GetDownscaledMapDifficultyData(mapId, native);
+    if (!difficulty || difficulty->maxPlayers < session->Players.size())
+    {
+        error = "The selected map cannot hold this roster.";
+        return false;
+    }
+    Player* leader = ObjectAccessor::FindPlayer(session->LeaderGuid);
+    Group* group = leader ? leader->GetGroup() : nullptr;
+    if (!leader || !RewardServiceReady())
+    {
+        error = "The run owner or persistent reward service is unavailable.";
+        return false;
+    }
+    if (session->Rules.Emblems.Enabled && session->Rules.Emblems.Item)
+    {
+        auto item = sObjectMgr->GetItemTemplate(session->Rules.Emblems.Item);
+        uint64 capacity = item ? uint64(item->GetMaxStackSize()) * 12 : 0;
+        if (!capacity || session->Rules.Emblems.PerBoss > capacity || session->Rules.Emblems.Completion > capacity)
+        {
+            error = "This reward profile references an unavailable emblem item or an unsupported attachment count.";
+            return false;
+        }
+    }
+    for (auto const& participant : session->Players)
+    {
+        Player* player = ObjectAccessor::FindPlayer(participant.PlayerGuid);
+        if (!player || player->GetLevel() < session->Rules.AdmissionMinimum
+            || sInstanceSaveMgr->PlayerGetBoundInstance(participant.PlayerGuid, mapId, native)
+            || !player->Satisfy(sObjectMgr->GetAccessRequirement(mapId, native), mapId, false))
+        {
+            error = "Every participant needs access and an unbound instance slot.";
+            return false;
+        }
+    }
     session->NativeDifficulty = uint8(native);
     session->InstanceId = sMapMgr->GenerateInstanceId();
     _instanceToSession[session->InstanceId] = session->SessionId;
     ReserveExpeditionInstance(session->InstanceId);
+    PublicEncounter::SetCustomEncounterMode(mapId, session->InstanceId, true);
     InstanceSave* save = sInstanceSaveMgr->AddInstanceSave(mapId, session->InstanceId, native);
     if (!save)
     {
         error = "Could not reserve a private instance.";
-        EndSession(session->SessionId, false);
-        return nullptr;
+        return false;
     }
     if (group)
     {
@@ -353,32 +573,26 @@ Session* DungeonMasterMgr::CreateExpedition(Player* leader, Expedition::Mode mod
             continue;
 
         data.ReturnCaptured = true;
+        data.StartingLevel = player->GetLevel();
+        data.IsBot = IsDungeonMasterBot(player);
         data.StartingItemLevel = player->GetAverageItemLevelForDF();
         data.OriginalDungeonDifficulty = uint8(player->GetDungeonDifficulty());
         data.OriginalRaidDifficulty = uint8(player->GetRaidDifficulty());
-        player->SetEntryPoint();
+        if (!player->GetMap()->Instanceable())
+            player->SetEntryPoint();
         player->SaveToDB(false, false);
         player->SetDungeonDifficulty(raid ? player->GetDungeonDifficulty() : native);
         player->SetRaidDifficulty(raid ? native : player->GetRaidDifficulty());
         sInstanceSaveMgr->PlayerBindToInstance(player->GetGUID(), save, false, player);
     }
-    if (!StartDungeon(session) || !TeleportPartyIn(session))
-    {
-        error = "An expedition teleport failed. Your group has been returned safely.";
-        EndSession(session->SessionId, false);
-        return nullptr;
-    }
-    LOG_INFO("module", "DungeonMaster: expedition {} seed={} mode={} tier={} level={} ilvl={:.1f} instance={}",
-        session->SessionId, seed, Expedition::ModeName(mode), Expedition::TierName(tier),
-        session->EffectiveLevel, snapshot.AverageItemLevel, session->InstanceId);
-    return session;
+    return true;
 }
 
 bool DungeonMasterMgr::TeleportExpeditionPlayer(Player* player, bool out, std::string& error)
 {
     Session* session = player ? GetSessionByPlayer(player->GetGUID()) : nullptr;
     Expedition::TeleportState state;
-    state.Active = session && session->ExpeditionRun && session->IsActive();
+    state.Active = session && IsExpeditionInstance(session->InstanceId) && session->IsActive();
     state.Member = state.Active && session->HasPlayer(player->GetGUID());
     if (player)
     {
@@ -397,7 +611,7 @@ bool DungeonMasterMgr::TeleportExpeditionPlayer(Player* player, bool out, std::s
 
     auto data = session->GetPlayerData(player->GetGUID());
     uint64 now = GameTime::GetGameTime().count();
-    if (now < data->LastTeleport + Settings.TeleportCooldownSeconds)
+    if (now < data->LastTeleport + session->Rules.TeleportCooldownSeconds)
     {
         error = "Please wait a few seconds before teleporting again.";
         return false;
@@ -443,6 +657,16 @@ bool DungeonMasterMgr::TeleportExpeditionPlayer(Player* player, bool out, std::s
             return false;
         }
     }
+    if (!out && !data->ReturnAllowed)
+    {
+        error = "Your expedition membership has ended.";
+        return false;
+    }
+    ObjectGuid playerGuid = player->GetGUID();
+    uint32 sessionId = session->SessionId;
+    uint32 rogueRun = session->RoguelikeRunId;
+    bool leader = session->LeaderGuid == playerGuid;
+    auto companions = session->Players; // Value snapshot; TeleportTo may execute script callbacks.
     data->LastTeleport = now;
     Position destination = out ? data->ReturnPosition : session->EntrancePos;
     uint32 map = out ? data->ReturnMapId : session->MapId;
@@ -452,12 +676,42 @@ bool DungeonMasterMgr::TeleportExpeditionPlayer(Player* player, bool out, std::s
         error = "Teleport failed. Please try again from a safe location.";
         return false;
     }
+    player = ObjectAccessor::FindConnectedPlayer(playerGuid);
+    session = GetSession(sessionId);
+    if (!player || !session)
+        return true;
+
+    if (rogueRun)
+    {
+        if (out)
+            sRoguelikeMgr->RemoveBuffStacks(player, rogueRun);
+        else
+            sRoguelikeMgr->ApplyBuffStacks(player, rogueRun);
+    }
+    if (leader)
+        for (auto const& companion : companions)
+            if (companion.IsBot && (out || companion.ReturnAllowed))
+                if (Player* bot = ObjectAccessor::FindPlayer(companion.PlayerGuid); bot && bot->IsAlive()
+                    && !bot->IsInCombat() && !bot->IsBeingTeleported() && !bot->GetVehicle())
+                {
+                    session = GetSession(sessionId);
+                    if (!session)
+                        break;
+
+                    Position target = out ? companion.ReturnPosition : session->EntrancePos;
+                    uint32 targetMap = out ? companion.ReturnMapId : session->MapId;
+                    bot->TeleportTo(targetMap, target.GetPositionX(), target.GetPositionY(),
+                        target.GetPositionZ(), target.GetOrientation());
+                    if (Session* current = GetSession(sessionId))
+                        if (auto* currentData = current->GetPlayerData(companion.PlayerGuid))
+                            currentData->LastTeleport = now;
+                }
     return true;
 }
 
 void DungeonMasterMgr::ReleaseExpeditionBinds(Session const& session)
 {
-    if (!session.ExpeditionRun || !session.InstanceId)
+    if (!session.InstanceId || !IsExpeditionInstance(session.InstanceId))
         return;
 
     bool raid = session.RunProfile.RunMode != Expedition::Mode::Party;
@@ -515,7 +769,7 @@ void DungeonMasterMgr::ReleaseExpeditionBinds(Session const& session)
 bool DungeonMasterMgr::LeaveExpedition(Player* player, std::string& error)
 {
     Session* session = player ? GetSessionByPlayer(player->GetGUID()) : nullptr;
-    if (!session || !session->ExpeditionRun)
+    if (!session || !IsExpeditionInstance(session->InstanceId))
     {
         error = "You do not have an active expedition.";
         return false;

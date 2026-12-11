@@ -4,7 +4,9 @@
 #include "DMConfig.h"
 #include "DMExpeditionRuntime.h"
 #include "DungeonMasterMgr.h"
+#include "GameTime.h"
 #include "Group.h"
+#include "Map.h"
 #include "Player.h"
 #include "Random.h"
 #include "RoguelikeMgr.h"
@@ -12,7 +14,9 @@
 #include "ScriptedGossip.h"
 #include "StringFormat.h"
 
+#include <algorithm>
 #include <cmath>
+#include <limits>
 #include <mutex>
 #include <unordered_map>
 
@@ -21,8 +25,8 @@ namespace
 {
 enum Action : uint32
 {
-    Main = 10000, Begin, BackModes, BackTiers, Review, Enter, Info, StatisticsAction, Board,
-    Out, In, Leave, LegacyRoguelike, QuitLegacy, Note,
+    Main = 10000, Begin, BackModes, BackTiers, Enter, Info, StatisticsAction,
+    Out, In, Leave, LegacyRoguelike, QuitLegacy,
     ModeBase = 11000, TierBase = 12000
 };
 struct Selection
@@ -33,14 +37,17 @@ struct Selection
 };
 std::mutex MenuMutex;
 std::unordered_map<ObjectGuid, Selection> Selections;
-
-void MenuLine(Player* player, std::string const& text, uint32 action)
+void ActionLine(Player* player, std::string const& text, uint32 action)
 {
     AddGossipItemFor(player, GOSSIP_ICON_CHAT, text, GOSSIP_SENDER_MAIN, action);
 }
-void Finish(Player* player, Creature* creature)
+void Finish(Player* player, Creature* creature, std::string text)
 {
-    SendGossipMenuFor(player, DEFAULT_GOSSIP_MESSAGE, creature->GetGUID());
+    if (player->IsGameMaster())
+        text += "\n\nGM protection is active: enemies may appear neutral and will not attack you. "
+            "Use .gm off to test combat; your administrator permissions remain available.";
+
+    player->PlayerTalkClass->SendGossipMenuText(creature->GetGUID(), text);
 }
 Selection ReadSelection(Player* player)
 {
@@ -52,37 +59,85 @@ void SaveSelection(Player* player, Selection selection)
     std::lock_guard<std::mutex> guard(MenuMutex);
     Selections[player->GetGUID()] = selection;
 }
+std::string EntryStatus(Player* player, Expedition::Profile const& profile, Expedition::Snapshot& snapshot)
+{
+    std::string error;
+    auto members = CollectExpeditionMembers(player, error);
+    snapshot = SnapshotExpeditionMembers(members);
+    if (error.empty())
+        error = ExpeditionGroupFailure(player, profile.RunMode);
+
+    return error.empty() ? ExpeditionAdmissionFailure(profile, snapshot) : error;
+}
+std::string EmblemDescription(Expedition::Mode mode, Expedition::Tier tier)
+{
+    auto const& rule = GetExpeditionSettings().Emblems[uint32(mode)][uint32(tier)];
+    if (!rule.Enabled || !rule.Item || (!rule.PerBoss && !rule.Completion))
+        return "Emblem rewards are disabled for this profile.";
+
+    return Acore::StringFormat("At encounter level {}+ and character level {}+: {} {} per boss, "
+        "plus {} on completion.{}", rule.MinimumEncounterLevel, rule.MinimumPlayerLevel, rule.PerBoss,
+        rule.Item == 47241 ? "Emblem of Triumph" : rule.Item == 49426 ? "Emblem of Frost" : "emblem(s)",
+        rule.Completion, rule.DailyCap ? Acore::StringFormat(" Daily cap: {} (UTC).", rule.DailyCap) : "");
+}
+std::string EstimatedDuration(Expedition::Mode mode, Expedition::Tier tier)
+{
+    uint32 minimum = UINT32_MAX, maximum = 0;
+    auto const& settings = GetExpeditionSettings();
+    for (auto const& map : Expedition::MapProfiles())
+    {
+        if (map.Status != Expedition::MapSupport::Adapted || settings.DisabledMaps.count(map.MapId))
+            continue;
+
+        for (auto const& layout : map.Layouts)
+        {
+            if (layout.Status != Expedition::MapSupport::Adapted || !Expedition::ValidateMapLayout(map, layout).empty())
+                continue;
+
+            uint32 low = layout.Encounters.size(), high = low;
+            if (auto countOverride = settings.BossCounts.find(map.MapId); countOverride != settings.BossCounts.end())
+            {
+                low = countOverride->second.first;
+                high = countOverride->second.second;
+            }
+            minimum = std::min(minimum, low);
+            maximum = std::max(maximum, high);
+        }
+    }
+    if (!maximum)
+        return "No supported route is currently available.";
+
+    uint32 preparation = mode == Expedition::Mode::Party ? 5 : 10;
+    uint32 tierExtra = uint32(tier);
+    return Acore::StringFormat("Estimated duration: {}-{} minutes for {}-{} encounters. "
+        "This is a route-size estimate; random location, group pace and wipes can change it.",
+        preparation + minimum * (2 + tierExtra), preparation + maximum * (5 + tierExtra), minimum, maximum);
+}
+
+}
+
+void DungeonMaster::ForgetDungeonMasterMenu(ObjectGuid player)
+{
+    std::lock_guard<std::mutex> guard(MenuMutex);
+    Selections.erase(player);
 }
 
 class npc_dungeon_master : public CreatureScript
 {
 public:
     npc_dungeon_master() : CreatureScript("npc_dungeon_master") { }
-
     bool OnGossipHello(Player* player, Creature* creature) override
     {
         ShowMain(player, creature);
         return true;
     }
-
-    bool OnGossipSelect(Player* player, Creature* creature, uint32, uint32 action) override
+    bool OnGossipSelect(Player* player, Creature* creature, uint32 sender, uint32 action) override
     {
         player->PlayerTalkClass->ClearMenus();
-        Selection selection = ReadSelection(player);
-        if (action == Note)
-        {
-            // Informational and locked rows preserve the current wizard page.
-            if (selection.Stage == 1)
-                ShowModes(player, creature);
-            else if (selection.Stage == 2)
-                ShowTiers(player, creature);
-            else if (selection.Stage == 3)
-                ShowReview(player, creature);
-            else
-                ShowMain(player, creature);
-
+        if (sender != GOSSIP_SENDER_MAIN)
             return true;
-        }
+
+        Selection selection = ReadSelection(player);
         if (action == Begin || action == BackModes)
         {
             selection.Stage = 1;
@@ -129,32 +184,31 @@ public:
         }
         else if (action == Info)
         {
-            MenuLine(player, "Every expedition rolls its location, enemies and boss abilities when you enter.", Note);
-            MenuLine(player, "Choose Party, Raid 10 or Raid 25, then choose a separate difficulty.", Note);
-            MenuLine(player, "Bots count as group members. Higher modes keep their full combat budget.", Note);
-            MenuLine(player, "Enemies follow group level; equipment has a limited scaling effect.", Note);
-            MenuLine(player, "Rewards stay within your mode, difficulty and character-level limits.", Note);
-            MenuLine(player, "Use .dm out and .dm in for temporary exits. Combat blocks teleporting.", Note);
-            MenuLine(player, "Temporary exits preserve the run. Empty runs expire after a limited time.", Note);
-            MenuLine(player, "Back", Main);
-            Finish(player, creature);
+            ActionLine(player, "Back", Main);
+            Finish(player, creature, "Every expedition rolls its location, enemies, boss nature and abilities once. "
+                "The same adventure remains after a wipe or temporary exit.\n\n"
+                "Choose Party, Raid 10 or Raid 25, then choose Normal, Heroic or Mythic independently. "
+                "Bots count as group members; a raid keeps its full combat budget even with fewer participants.\n\n"
+                "Enemies follow the group's starting level and equipment has a limited scaling effect. "
+                "Rewards remain within your mode, difficulty and character-level limits.\n\n"
+                "Use .dm out and .dm in for temporary exits. Combat, death and unsafe movement block teleporting. "
+                "Empty runs expire; bots cannot keep an abandoned expedition alive forever.");
         }
-        else if (action == StatisticsAction || action == Board)
+        else if (action == StatisticsAction)
         {
             auto stats = sDungeonMasterMgr->GetPlayerStats(player->GetGUID());
-            MenuLine(player, Acore::StringFormat("Expeditions: {} completed / {} total",
-                 stats.CompletedRuns, stats.TotalRuns),
-                 Note);
-            MenuLine(player, Acore::StringFormat("Bosses: {} | Enemies: {} | Deaths: {}", stats.TotalBossesKilled,
-                 stats.TotalMobsKilled, stats.TotalDeaths), Note);
+            std::string text = Acore::StringFormat("Your records\n\n{} completed / {} started\n"
+                "{} bosses, {} enemies, {} deaths\n\nRecent leaderboard categories include legacy records.\n",
+                stats.CompletedRuns, stats.TotalRuns, stats.TotalBossesKilled, stats.TotalMobsKilled, stats.TotalDeaths);
             for (auto const& entry : sDungeonMasterMgr->GetOverallLeaderboard(5))
-                MenuLine(player, Acore::StringFormat("{}: {} seconds ({} players)", entry.CharName,
-                     entry.ClearTime, entry.PartySize), Note);
+                text += Acore::StringFormat("\n{}: {} seconds ({} players)", entry.CharName,
+                    entry.ClearTime, entry.PartySize);
 
-            MenuLine(player, "Back", Main);
-            Finish(player, creature);
+            ActionLine(player, "Back", Main);
+            Finish(player, creature, text);
         }
-        else if (action == LegacyRoguelike && sDMConfig->IsRoguelikeEnabled() && !GetExpeditionSettings().Enabled)
+        else if (action == LegacyRoguelike && sDMConfig->IsEnabled() && sDMConfig->IsRoguelikeEnabled()
+            && !GetExpeditionSettings().Enabled)
         {
             auto tiers = sDMConfig->GetDifficultiesForLevel(player->GetLevel());
             auto const& themes = sDMConfig->GetThemes();
@@ -174,118 +228,144 @@ public:
 
         return true;
     }
-
 private:
     void ShowMain(Player* player, Creature* creature)
     {
         player->PlayerTalkClass->ClearMenus();
-        auto selection = ReadSelection(player);
-        selection.Stage = 0;
-        SaveSelection(player, selection);
-        if (!sDMConfig->IsEnabled())
-            MenuLine(player, "The Dungeon Master is currently unavailable.", Note);
-        else if (Session* session = sDungeonMasterMgr->GetSessionByPlayer(player->GetGUID());
-                 session && session->ExpeditionRun)
+        SaveSelection(player, {});
+        std::string text = "Create a random adventure with your party or raid. Location, enemies and boss "
+            "nature change between runs. Read the requirements before you enter.";
+        if (Session* session = sDungeonMasterMgr->GetSessionByPlayer(player->GetGUID());
+            session && session->ExpeditionRun)
         {
-            MenuLine(player, Acore::StringFormat("Active expedition: {} / {}",
-                 Expedition::ModeName(session->RunProfile.RunMode),
-                 Expedition::TierName(session->RunProfile.Difficulty)), Note);
-            bool inside = Expedition::SameInstance(session->MapId, session->InstanceId,
-                                                    player->GetMapId(), player->GetInstanceId());
-            MenuLine(player, inside ? "Teleport Out — keep this expedition"
-                 : "Teleport Back In — resume this expedition",
-                 inside ? Out : In);
-            MenuLine(player, "End Expedition — leader only; progress will be lost", Leave);
+            text = Acore::StringFormat("Active expedition: {} / {}\nBosses defeated: {}/{}\n\n"
+                "Temporary exits preserve the same run. Earned rewards remain yours even if you disconnect.",
+                Expedition::ModeName(session->RunProfile.RunMode), Expedition::TierName(session->RunProfile.Difficulty),
+                session->BossesKilled, session->TotalBosses);
+            if (session->PendingRewardEvents)
+                text += "\n\nSaving encounter and reward entitlements. Completion is not confirmed until this finishes.";
+
+            if (session->EndAfterLoot)
+                text += "\n\nWaiting for current loot rolls before ending this run.";
+
+            if (session->IsActive())
+            {
+                bool inside = Expedition::SameInstance(session->MapId, session->InstanceId,
+                    player->GetMapId(), player->GetInstanceId());
+                auto const* data = session->GetPlayerData(player->GetGUID());
+                Expedition::TeleportState state;
+                state.Active = true;
+                state.Member = data;
+                state.Alive = player->IsAlive();
+                state.Combat = player->IsInCombat();
+                state.Encounter = session->IsGroupInCombat();
+                state.Falling = player->IsFalling() || player->HasUnitState(UNIT_STATE_JUMPING);
+                state.Vehicle = player->GetVehicle() || player->GetCharm();
+                state.Pending = player->IsBeingTeleported();
+                std::string unavailable = Expedition::TeleportFailure(state);
+                if (unavailable.empty() && data && uint64(GameTime::GetGameTime().count())
+                    < data->LastTeleport + session->Rules.TeleportCooldownSeconds)
+                    unavailable = "Please wait a few seconds before teleporting again.";
+
+                if (!inside && data && !data->ReturnAllowed)
+                    unavailable = "Your original group membership ended. Reentry is closed.";
+                if (!inside && player->GetMap()->Instanceable())
+                    unavailable = "Leave the other instance before returning.";
+
+                if (unavailable.empty())
+                    ActionLine(player, inside ? "Teleport out (keep progress)" : "Return to expedition", inside ? Out : In);
+                else
+                    text += "\n\nTravel unavailable: " + unavailable;
+
+                if (session->LeaderGuid == player->GetGUID() && !session->PendingRewardEvents)
+                    ActionLine(player, "End expedition", Leave);
+            }
         }
         else if (sRoguelikeMgr->IsPlayerInRun(player->GetGUID()))
-            MenuLine(player, "End Roguelike Run", QuitLegacy);
-        else
+            ActionLine(player, "End roguelike run", QuitLegacy);
+        else if (sDMConfig->IsEnabled())
         {
-            MenuLine(player, "Begin a Random Expedition", Begin);
-            if (sDMConfig->IsRoguelikeEnabled() && !GetExpeditionSettings().Enabled)
-                MenuLine(player, "Legacy Roguelike — consecutive party dungeons", LegacyRoguelike);
+            if (GetExpeditionSettings().Enabled)
+                ActionLine(player, "Begin a random expedition", Begin);
+            else if (sDMConfig->IsRoguelikeEnabled())
+                ActionLine(player, "Begin a legacy roguelike run", LegacyRoguelike);
         }
-        MenuLine(player, "How expeditions work", Info);
-        MenuLine(player, "My statistics and records", StatisticsAction);
-        Finish(player, creature);
-    }
+        else
+            text += "\n\nNew challenges are currently disabled. Active runs may finish.";
 
+        ActionLine(player, "How expeditions work", Info);
+        ActionLine(player, "My statistics and records", StatisticsAction);
+        Finish(player, creature, text);
+    }
     void ShowModes(Player* player, Creature* creature)
     {
-        MenuLine(player, "Choose your group size. Difficulty is selected next.", Note);
+        std::string text = "Choose your group size. Difficulty is selected next.\n";
         for (uint32 mode = 0; mode < 3; ++mode)
-            MenuLine(player, Expedition::ModeName(Expedition::Mode(mode)), ModeBase + mode);
-
-        MenuLine(player, "Cancel", Main);
-        Finish(player, creature);
+        {
+            bool available = false;
+            std::string reason;
+            for (uint32 tier = 0; tier < 3; ++tier)
+            {
+                Expedition::Snapshot snapshot;
+                reason = EntryStatus(player, GetExpeditionProfile(Expedition::Mode(mode), Expedition::Tier(tier)), snapshot);
+                available = available || reason.empty();
+            }
+            if (available)
+                ActionLine(player, Expedition::ModeName(Expedition::Mode(mode)), ModeBase + mode);
+            else
+                text += Acore::StringFormat("\n{} unavailable: {}", Expedition::ModeName(Expedition::Mode(mode)), reason);
+        }
+        ActionLine(player, "Cancel", Main);
+        Finish(player, creature, text);
     }
-
     void ShowTiers(Player* player, Creature* creature)
     {
         auto selection = ReadSelection(player);
-        MenuLine(player, Expedition::ModeName(selection.Mode), Note);
-        std::string error;
-        auto players = CollectExpeditionMembers(player, error);
-        if (error.empty())
-            error = ExpeditionGroupFailure(player, selection.Mode);
-
-        auto snapshot = SnapshotExpeditionMembers(players);
-        if (!error.empty())
-            MenuLine(player, error, Note);
-
+        std::string text = Acore::StringFormat("{}: choose a difficulty.\n", Expedition::ModeName(selection.Mode));
         for (uint32 tier = 0; tier < 3; ++tier)
         {
             auto profile = GetExpeditionProfile(selection.Mode, Expedition::Tier(tier));
-            std::string failure = error.empty() ? Expedition::EntryFailure(profile, snapshot) : error;
-            std::string label = Acore::StringFormat("{} — level {}+, group iLvl {:.0f}+, member iLvl {:.0f}+",
-                Expedition::TierName(Expedition::Tier(tier)), profile.Entry.MinLevel,
+            Expedition::Snapshot snapshot;
+            std::string failure = EntryStatus(player, profile, snapshot);
+            text += Acore::StringFormat("\n{}: level {}-{}, group iLvl {:.0f}+, member iLvl {:.0f}+.",
+                Expedition::TierName(Expedition::Tier(tier)), std::max(profile.Entry.MinLevel,
+                    GetExpeditionSettings().Rules.AdmissionMinimum), profile.Entry.MaxLevel,
                 profile.Entry.MinAverageItemLevel, profile.Entry.MinMemberItemLevel);
-            if (!failure.empty())
-                label = "[Locked] " + label + "\n" + failure;
-
-            MenuLine(player, label, failure.empty() ? TierBase + tier : Note);
+            if (failure.empty())
+                ActionLine(player, Expedition::TierName(Expedition::Tier(tier)), TierBase + tier);
+            else
+                text += " Unavailable: " + failure;
         }
-        MenuLine(player, "Back — group size", BackModes);
-        Finish(player, creature);
+        ActionLine(player, "Back to group size", BackModes);
+        Finish(player, creature, text);
     }
-
     void ShowReview(Player* player, Creature* creature)
     {
         auto selection = ReadSelection(player);
         auto profile = GetExpeditionProfile(selection.Mode, selection.Tier);
-        std::string error;
-        auto players = CollectExpeditionMembers(player, error);
-        if (error.empty())
-            error = ExpeditionGroupFailure(player, selection.Mode);
-
-        auto snapshot = SnapshotExpeditionMembers(players);
-        MenuLine(player, Acore::StringFormat("{} / {}", Expedition::ModeName(selection.Mode),
-             Expedition::TierName(selection.Tier)), Note);
-        MenuLine(player, Acore::StringFormat("Group: {}/{} | Average level: {:.1f} | Equipped iLvl: {:.1f}",
-             snapshot.Participants, Expedition::Capacity(selection.Mode), snapshot.AverageLevel,
-             snapshot.AverageItemLevel), Note);
+        Expedition::Snapshot snapshot;
+        std::string error = EntryStatus(player, profile, snapshot);
         auto band = Expedition::ResolveLootBand(profile, uint8(std::round(snapshot.AverageLevel)));
-        MenuLine(player, Acore::StringFormat("Equipment rewards: iLvl {}-{}, limited by each recipient's level.",
-             band.Minimum, band.Maximum), Note);
-        MenuLine(player, Acore::StringFormat("Entry: {} level {}-{}, group iLvl {:.0f}+, member iLvl {:.0f}+",
-             profile.Entry.UseAverageLevel ? "average" : "every member",
-             profile.Entry.MinLevel, profile.Entry.MaxLevel, profile.Entry.MinAverageItemLevel,
-             profile.Entry.MinMemberItemLevel), Note);
-        MenuLine(player, "Location, enemies and boss abilities are randomized when you enter.", Note);
+        std::string text = Acore::StringFormat("{} / {}\n\nGroup: {}/{}; average level {:.1f}; equipped iLvl {:.1f}.\n"
+            "Equipment rewards: iLvl {}-{}, limited by each recipient's level and usable equipment.\n\n{}\n\n"
+            "Your location, enemies and boss abilities are randomized once when you enter. "
+            "The full selected layout determines the number of bosses.", Expedition::ModeName(selection.Mode),
+            Expedition::TierName(selection.Tier), snapshot.Participants, Expedition::Capacity(selection.Mode),
+            snapshot.AverageLevel, snapshot.AverageItemLevel, band.Minimum, band.Maximum,
+            EmblemDescription(selection.Mode, selection.Tier));
+        text += "\n\n" + EstimatedDuration(selection.Mode, selection.Tier);
+        text += "\n\nPossible boss natures include Fire, Frost, Shadow and Physical, sometimes mixed. "
+            "Exact abilities and phase thresholds remain a surprise.";
         if (error.empty())
-            error = Expedition::EntryFailure(profile, snapshot);
-
-        if (error.empty())
-            MenuLine(player, "Enter Random Instance", Enter);
+            ActionLine(player, "Enter random expedition", Enter);
         else
-            MenuLine(player, "Cannot enter: " + error, Note);
+            text += "\n\nCannot enter: " + error;
 
-        MenuLine(player, "Back — difficulty", BackTiers);
-        MenuLine(player, "Cancel", Main);
-        Finish(player, creature);
+        ActionLine(player, "Back to difficulty", BackTiers);
+        ActionLine(player, "Cancel", Main);
+        Finish(player, creature, text);
     }
 };
-
 void AddSC_npc_dungeon_master()
 {
     new npc_dungeon_master();

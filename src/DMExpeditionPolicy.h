@@ -102,6 +102,7 @@ struct VisualScaleLimit
     uint32_t DisplayId = 0;
     float MaximumScale = 0;
     float MaximumReach = 2;
+    float MovementRadius = 0;
     float Apply(uint32_t displayId, float requested) const;
 };
 

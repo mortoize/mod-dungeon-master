@@ -6,11 +6,15 @@
 #ifndef DM_TYPES_H
 #define DM_TYPES_H
 
+#include "DMEncounterPolicy.h"
 #include "DMExpeditionPolicy.h"
+#include "DMMapProfile.h"
+#include "DMRunPolicy.h"
 #include "Define.h"
 #include "ObjectGuid.h"
 #include "Position.h"
 
+#include <set>
 #include <string>
 #include <vector>
 
@@ -80,12 +84,26 @@ struct SpawnPoint
     Position    Pos;
     float       DistanceFromEntrance = 0.0f;
     bool        IsBossPosition       = false;
+    uint32      EncounterId = 0;
     bool        IsUsed               = false;
 };
 
 struct SpawnedCreature
 {
+    Expedition::ActorIdentity Identity;
+    Expedition::ActorLife Life = Expedition::ActorLife::Alive;
     ObjectGuid  Guid;
+    uint32      EncounterId = 0;
+    Position SpawnPosition;
+    uint8 Level = 1;
+    uint32 MaximumHealth = 1;
+    float DamageMinimum = 1;
+    float DamageMaximum = 1;
+    uint32 Armor = 0;
+    Expedition::VisualScaleLimit PreparedVisual;
+    bool GeometryPrepared = false;
+    uint8 ActivationFailures = 0;
+    uint64 NextActivationAttempt = 0;
     uint32      Entry      = 0;
     bool        IsElite    = false;
     bool        IsBoss     = false;
@@ -112,6 +130,10 @@ struct PlayerSessionData
     uint32      BossesKilled = 0;
     uint32      Deaths       = 0;
     bool        ReturnCaptured = false;
+    bool        IsBot = false;
+    bool        ReturnAllowed = true;
+    bool        CompletionEligible = false;
+    uint8       StartingLevel = 1;
     uint8       OriginalDungeonDifficulty = 0;
     uint8       OriginalRaidDifficulty = 0;
     uint64      LastTeleport = 0;
@@ -126,6 +148,7 @@ struct Session
 
     uint32  DifficultyId    = 0;
     uint32  ThemeId         = 0;
+    Theme SelectedTheme;
     uint32  MapId           = 0;
     uint32  InstanceId      = 0;
     bool    ScaleToParty    = true;
@@ -157,8 +180,28 @@ struct Session
     Expedition::Snapshot RunSnapshot;
     Expedition::LootBand LootLimits;
     uint64 Seed = 0;
+    uint64 RunId = 0;
+    uint64 ParentRunId = 0;
+    uint32 FloorEpoch = 0;
+    Expedition::RunRules Rules;
+    Expedition::EncounterSettings EncounterRules;
+    std::vector<Expedition::Mechanic> MechanicCatalog;
+    Expedition::GeometrySettings GeometryRules;
+    uint32 LayoutId = 0;
+    std::vector<Expedition::EncounterAnchor> Encounters;
     mutable Expedition::RandomStream ContentRandom;
     mutable Expedition::RandomStream LootRandom;
+    std::set<uint32> ConfirmedRewardEvents;
+    uint32 PendingRewardEvents = 0;
+    bool CompletionIntentCommitted = false;
+    bool CompletionConfirmed = false;
+    uint64 CompletionConfirmedAt = 0;
+    bool EndAfterRewards = false;
+    bool EndAfterRewardsSuccess = false;
+    bool PreflightComplete = false;
+    bool EndAfterLoot = false;
+    bool EndAfterLootSuccess = false;
+    uint64 EndAfterLootAt = 0;
     uint64 EmptySince = 0;
     uint8 NativeDifficulty = 0;
     uint8 OriginalGroupDifficulty = 0;

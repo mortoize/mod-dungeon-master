@@ -1,112 +1,120 @@
 # Random Expeditions
 
-This fork extends [trauntrow/mod-dungeon-master](https://github.com/trauntrow/mod-dungeon-master).
-It targets the AzerothCore Playerbot branch and retains the upstream AGPL v3 license.
+This fork extends [trauntrow/mod-dungeon-master](https://github.com/trauntrow/mod-dungeon-master)
+for the AzerothCore Playerbot core. The license remains AGPL v3.
 
-## Starting a run
+## Playing
 
-Talk to the Dungeon Master and choose **Begin a Random Expedition**:
+The Dungeon Master offers Party, Raid10 and Raid25, with a separate Normal/Heroic/Mythic choice.
+Every member, including bots, must meet `DungeonMaster.Admission.MinLevel` (default 10) and the
+selected profile's level, equipment and participant rules. Exact thresholds are accepted.
+The leader starts the run; everyone must be online, alive, outside instances, out of combat and ready
+to teleport. Native access restrictions and existing bindings remain respected.
 
-1. Select **Party (1–5 players)**, **Raid (10 players)** or **Raid (25 players)**.
-2. Select **Normal**, **Heroic** or **Mythic** independently of group size.
-3. Review the roster, equipped item level, entry requirements and equipment reward band.
-4. Select **Enter Random Instance**. The map, theme, enemy models and boss loadouts are rolled now.
+Explanation, requirements, unavailable choices, statistics and GM protection warnings are NPC body text.
+Only available actions become buttons. The server checks admission again when Enter is selected.
+The public preview reveals the boss nature, group mode, difficulty and reward rules; individual spells
+and HP thresholds remain a surprise. `.dm inspect <sessionId>` is an operator-only diagnostic.
 
-Only the group leader starts a run. Every member must be online, alive, outside instances and out of combat.
-Bots count toward group power, levels, equipment and capacity. Raid modes require a raid group. Party requires a party or solo character; convert the group first.
-A smaller raid can be allowed in configuration, but it retains the selected raid mode's full combat budget.
-Existing normal instance bindings are preserved: a map with a binding on any participant is skipped.
-Native access requirements still apply. Recommended dungeon level is not used as an artificial entry restriction.
+The full selected connected layout determines the boss roster, independently of Party/10/25.
+Maps have explicit Adapted, SourceProfiled or Excluded status in `DMMapProfileData.cpp`.
+A source profile is research evidence, not proof that its vehicle, platform, event or route works.
+Only adapted profiles enter the pool. Layout-specific entrances avoid cross-wing teleports.
+Supported gate/device adapters retain traps, native utility behavior and required helpers; original raid
+reward chests cannot leak native loot. Complex source-profiled layouts remain disabled until adapted.
 
-The initial raid scenery catalog contains Onyxia's Lair, Molten Core and Naxxramas.
-These are isolated generated encounters, not reproductions of their original boss scripts.
-The native raid scripts and native creature AI do not run inside reserved expedition instances.
-A conservative party map allowlist excludes vehicle- and scripted-event-dependent layouts.
-Ordinary dungeons and raids outside Dungeon Master sessions keep their own scripts and AI.
+## Stable runs and teleport
 
-## Temporary teleport
+A run has a durable 64-bit RunId, seed, fixed roster, layout, configuration snapshot and planned actors.
+Random 1-3 total boss phases use 0-2 unique decreasing HP thresholds. Healing never reverses phases;
+burst crossings do not cast every skipped phase at once. Wipes reset the same plan.
+Only approved, dependency-checked spell roots pass runtime validation. Fire, Frost, Shadow and physical
+mechanics share targeting, telegraph, action-spacing and hazard budgets. Native encounter AI is not reused.
 
-- `.dm out` returns you to your own position saved before the expedition.
-- `.dm in` returns you to the **same instance**, at its safe entrance.
-- `.dm leave` ends the expedition, with no completion reward; leader only.
+`.dm out` returns to the original saved position; `.dm in` returns to the same reserved instance.
+Death, combat, group combat, falling, vehicles and pending teleports block the operation. Leader travel
+coordinates available bot companions. New backfill does not change the original roster. A kicked/leaving
+member permanently loses return eligibility through the native group event, even after rapid reinvitation; earned rewards are retained. Leader changes preserve the run.
+After the last human leaves, the empty-run grace period expires even if bots remain.
+Disabling the module stops new admission; ownership and damage protections remain during active-run drain.
 
-The in-instance Dungeon Master and city Dungeon Masters expose the same actions.
-Commands can be placed in ordinary client macros. No addon or client modification is required for these commands.
-The stock Dungeon Finder eye menu is not advertised as integrated: it expects a native LFG group/dungeon state.
-The custom teleport service supports all three expedition sizes without changing normal RDF state.
-
-Teleport is blocked while dead, in combat, while the expedition group is fighting, while falling/in a vehicle,
-or while another teleport is pending. Re-entry requires the original group and the exact reserved instance binding.
-A temporary exit does not reroll enemies, loot or difficulty. It does not overwrite your original return point.
-Players already outside are not pulled back to the entrance position when the expedition ends.
-An empty instance is retained for a configurable absence period (15 minutes by default).
-Challenge timers continue while outside. Reconnecting during that period can resume the same run.
-Generated instance save data is marked separately; after a server restart, orphaned runs eject players safely.
-Full combat-state continuation across a server restart is not supported.
+Actors carry RunId/map/instance/actor/encounter identities. An absent or unloaded creature is never a kill.
+Only confirmed deaths receive credit. Population is planned once and activated near participants within
+the configured active-actor budget. Before any player teleport, the reserved map and complete plan are prepared. Required bosses are
+probed one at a time for model, arena, movement-envelope and phase-plan validity; successful fit metadata
+is frozen for staged activation. A failed required boss rejects admission instead of shortening a raid.
 
 ## Scaling and rewards
 
-Each mode/difficulty pair has an independent profile:
+Each `DungeonMaster.Expedition.<Mode>.<Tier>` profile controls admission, combat and loot.
+The core equipped item level metric is captured at admission, with a bounded gear influence.
+Level and item-level limits apply to fallback gear too; personal gear checks race, faction, class,
+required skill/spell and actual equipment proficiency. Shared corpse loot uses the core loot and roll system.
+Pending Need/Greed rolls postpone completion and forced-end cleanup. Remaining rolls are resolved through the native group-roll path after a bounded timeout; aborting a run cannot simply delete an open roll.
 
-`DungeonMaster.Expedition.<Party|Raid10|Raid25>.<Normal|Heroic|Mythic>.<Option>`
+Native KillRewarder is the single XP path, retaining realm, rested, group and pet rules. The DM XP
+multiplier is applied once through the player XP hook. Owned actors suppress native reputation, honor,
+quest/achievement/instance credit, template loot/gold and permanent raid binding. Ordinary instances
+retain the default core policy.
 
-See `conf/mod_dungeon_master.conf.dist` for supported options, ranges and defaults.
+Eligible recipients are captured at each real boss death, and at the final kill for completion.
+The initial message is “defeated, saving”; completion and reward entitlement are confirmed only after the
+atomic death/recipient transaction commits. The final transaction also records completed run state and
+the modern run result. Exit/floor progression waits for this acknowledgement, without retaining Session
+pointers in database callbacks. A hard crash before this commit is an unconfirmed safe-abort; a crash
+after commit keeps the pending claims for restart delivery. This is asynchronous commit acknowledgement,
+not a claim that in-memory combat survives a pre-commit crash. Event intents commit in order per run;
+a failed earlier boss cannot be overtaken by final completion, while other runs can continue.
+Personal completion equipment and gold are mailed; leaving or disconnecting during the exit countdown
+does not erase them. Bot personal rewards are excluded by default.
+At effective run level 80 and recipient level 80, Party awards Emblem of Triumph (47241), while both
+raid sizes award Emblem of Frost (49426). Defaults are 1 per boss plus 2 on completion. Every mode/tier
+has independent counts; item 0 or count 0 disables that reward. An optional daily cap uses UTC days.
+A scaled level 80 old dungeon can qualify; a native 80 map scaled below 80 does not.
 
-- **Entry**: min/max level, all-member vs average level policy, maximum level spread,
-  minimum group equipped iLvl, optional minimum member iLvl and participant count.
-- **Combat**: level snapshot, mode budget, health/damage multipliers and a bounded optional gear modifier.
-- **Rewards**: hard equipment iLvl bands, recipient-level requirements, boss drop count and gold caps.
+Reward claims use a unique RunId/event/recipient/kind key. New item persistence, mail attachment,
+mail and delivered state share a transaction; in-memory mail appears only after confirmed commit.
+Failed delivery retains a pending claim with retry/backoff diagnostics. Cap decisions retain their earned day.
+Map-thread death hooks enqueue pointer-free reward values. A bounded world worker (64-event/64-claim batches, bounded outstanding commits and admission backpressure) uses a dedicated prepared
+database pool and asynchronous reads/commits. A locked UTC budget row, unique earn key and conditional budget
+update commit together, including zero-amount capped decisions. The item, mail and delivered state use the same
+connection and transaction; no player pointer crosses a database callback.
+The complete run gold budget is bounded; corpse gold and personal completion share it.
 
-All entry conditions use AND, and exact threshold equality is accepted.
-The equipped iLvl metric is the core's `GetAverageItemLevelForDF`: empty counted slots contribute zero;
-shirt, tabard, ranged and offhand slots are excluded; heirlooms use the core's level-based approximation.
-Group iLvl is the equally weighted average of each participant's equipped metric.
+## Models, bots and legacy mode
 
-Runs capture their profile and roster at start. Gear changes do not dynamically alter an engaged boss or raise
-its loot band. There is no unbounded `current gear + X` reward rule. Better gear retains its gameplay value.
-Reloaded profile settings affect newly created runs.
+Central candidate filtering rejects targets/dummies, aircraft, flying-only roles, helpers, vehicles and
+unusable models, while retaining valid ground Mechanical and Dragonkin candidates. Every combat spawn
+and reset normalizes faction 14 and aggressive reaction. GM protection is explained; it is never silently disabled.
+Model bounds, floor, ceiling, walls and the full permitted movement envelope determine fit. Boss target
+heights default to 4/7/12 by room size, and combat reach is bounded separately. Alternate models/positions
+are tried before a required arena fails. The AI leash cannot exceed the validated movement envelope.
+HD client model compatibility still requires the user's visual test.
 
-At level 80, the configured mode/tier band applies. Below 80, level-based bands gain 3 item levels per mode/tier step, capped below endgame bands.
-Required character level is always checked. A reward pool with no eligible gear yields no equipment.
-RequiredLevel checks apply even when widening the candidate search. No suitable gear means gold only.
-Shared boss loot uses the party loot system. Personal completion gear/gold goes to connected human clients
-inside the exact instance; clientless bots do not multiply a human player's personal completion reward.
+A scoped core/Playerbot bridge replaces native map encounter routing only inside generated instances.
+Bots receive public, already telegraphed hazards; they never receive future phase or target choices.
+Legacy roguelike progression uses its own capped 60000 aura. Native Greater Blessing of Kings (25898)
+and global SpellInfo are unchanged. MaxBuffs is effective and floor growth is bounded.
 
-## Generated actors and bosses
+Legacy and roguelike starts use the same admission, private reservation, actor ownership, staged population,
+geometry, loot and durable claim paths. Legacy floor emblems inherit Party.Normal rules. Each roguelike floor
+has a fresh RunId plus its stable parent RunId and floor epoch; boss/event identifiers cannot suppress the next
+floor's rewards. Configuration, difficulty, themes, mechanics, map pool, growth, buffs and transition timing are
+frozen for the complete roguelike run. `DungeonMaster.Roguelike.GoldCapCopper` (default 100000000 copper) bounds
+the entire run, including all floors and terminal bonus. A graceful end adds the original tier-based terminal
+bonus for recipients who earned a completed floor; wiping keeps earned floor rewards without this extra bonus.
+Outside-floor teleport and ending remove only the owned aura. Existing statistics are updated in place.
 
-Creature size is derived from the actual display/model, including origin-centred visual bounds where available.
-Ceiling and surrounding collision are sampled at the spawn position. Wide, tall rooms can allow larger bosses;
-small rooms force smaller models. Unusable model metadata is rejected rather than leaving an oversized actor.
-NPC collision reach is also bounded. Spawn slots are deduplicated and reserved so rares and trash do not overlap.
-Navmesh reachability and path distance guide encounter placement; separated raid bosses do not share one pack.
+## Persistence and validation
 
-Bosses receive a seeded combination of validated spell primitives, timing and a health-triggered intensity phase.
-The initial catalog includes elemental bolts, cleave, interruptible recovery, ground fire and bounded raid adds.
-Narrow rooms and low-level runs exclude unsuitable mechanics. The boss nature is announced without a spell list.
-Players still receive cast/visual warnings during combat. Playerbot avoidance is considered, but visual client
-playtesting remains necessary, especially with modified HD creature models.
+Apply only the additive module SQL updates when upgrading; do not reapply the destructive upstream
+base setup or move city NPC spawns. New character tables hold run blueprints, participants, actor plans,
+encounter outcomes, reward claims, UTC budgets, persisted cooldowns and profile-separated run results.
+Legacy statistics remain intact. The journal migration creates eight additive tables.
+Restart intentionally aborts unfinished combat and recovers orphan bindings; earned claims remain deliverable.
+Full combat-state restart continuation is not implemented.
 
-A wipe resets the same surviving encounter; it does not reroll the run or reward a new kill.
-Live adds, hazards and scheduled combat work are cleaned up on reset/end. Corpses retain ordinary loot-roll time.
-A seed, mode, tier, level, equipped iLvl and reserved instance ID are logged for each run.
-New leaderboard categories encode mode/tier as `100 + mode*10 + tier` (zero-based mode/tier), preserving old rows.
-Full seed/profile provenance is in the server log rather than new character database columns.
-
-The existing legacy Roguelike party mode remains available separately. Its upstream progression and rewards
-are retained; the new expedition entry/loot profiles apply to Random Expeditions.
-
-Dungeon Finder cannot be queued while any group member has an active expedition.
-On temporary exit, keep the original group and instance difficulty to use Teleport In.
-Ending a run releases only its own instance binding; other dungeon saves are preserved.
-
-Templates requiring their original waypoint path are excluded from generated actor pools.
-Generated bolt damage overrides are resolved by spell effect type; slow auras and weapon percentages retain native units.
-
-Login also releases orphaned DM bindings for participants who were outside when the server restarted.
-The operator console supports `dm end <runId>`; it grants no completion rewards.
-
-Raid themes are rolled only when the loaded raid catalog contains suitable enemies for that theme.
-
-When random expeditions are enabled, the NPC exposes the expedition modes and does not apply the
-legacy roguelike's shared Kings spell change. To use the older progression mode instead, disable
-`DungeonMaster.Expedition.Enable`, keep `DungeonMaster.Roguelike.Enable` enabled and restart the server.
+Implementation and evidence status is tracked in
+[the implementation record](expeditions/dungeon-master-complete.IMPLEMENTATION.md).
+Pure policy tests and successful compilation do not establish full map traversal, real aggro, economy crash
+recovery, bot combat, latency or client visual/cache/currency acceptance. Those checks remain explicit release gates.

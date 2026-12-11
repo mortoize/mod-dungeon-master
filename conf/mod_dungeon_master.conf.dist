@@ -100,13 +100,13 @@ DungeonMaster.Scaling.BossDamageMult = 1.5
 # VISUAL SCALE AND VARIETY
 # Keeps the full creature pool. Only visual size changes; recent entries are avoided when alternatives exist.
 DungeonMaster.VisualScale.Beast = 1.00
-DungeonMaster.VisualScale.Dragonkin = 0.85
-DungeonMaster.VisualScale.Demon = 0.95
-DungeonMaster.VisualScale.Elemental = 0.90
-DungeonMaster.VisualScale.Giant = 0.70
+DungeonMaster.VisualScale.Dragonkin = 1.00
+DungeonMaster.VisualScale.Demon = 1.00
+DungeonMaster.VisualScale.Elemental = 1.00
+DungeonMaster.VisualScale.Giant = 1.00
 DungeonMaster.VisualScale.Undead = 1.00
 DungeonMaster.VisualScale.Humanoid = 1.00
-DungeonMaster.VisualScale.Mechanical = 0.90
+DungeonMaster.VisualScale.Mechanical = 1.00
 DungeonMaster.Variety.RecentEntries = 12
 
 # REWARDS
@@ -433,3 +433,97 @@ DungeonMaster.Expedition.Raid25.Mythic.MinLevel = 80
 DungeonMaster.Expedition.Raid25.Mythic.MinAverageILvl = 239
 DungeonMaster.Expedition.Raid25.Mythic.LootMinILvl = 251
 DungeonMaster.Expedition.Raid25.Mythic.LootMaxILvl = 264
+
+###################################################################################################
+# RUN SAFETY, PHASES AND LEVEL80 EMBLEMS
+# Changes are captured by NEW runs. Existing runs drain with their original rules.
+###################################################################################################
+
+# Every individual participant, including bots, must meet this minimum. Average-level profiles
+# cannot bypass it; a stricter profile minimum remains in effect.
+# Range: 1-80; invalid values are rejected and use 10.
+# Default: 10
+DungeonMaster.Admission.MinLevel = 10
+
+# Total phases includes the initial phase: 1 means no HP transition, 3 means two transitions.
+# HP thresholds are unique, descending and monotonic; healing never reverses a phase.
+# Range: phase count 1-3; threshold 1-99; gap 1-80; impossible combinations disable new runs.
+# Default: 1 / 3 / 15 / 85 / 20
+DungeonMaster.Boss.Phases.Minimum = 1
+DungeonMaster.Boss.Phases.Maximum = 3
+DungeonMaster.Boss.Phases.MinimumHP = 15
+DungeonMaster.Boss.Phases.MaximumHP = 85
+DungeonMaster.Boss.Phases.MinimumGap = 20
+
+# Desired visual height by measured arena size. Model bounds, the movement envelope, ceiling,
+# floor and wall clearance still limit actual size. Combat reach is bounded separately.
+# Range: boss 2-20, monotonically increasing; trash 1-6; invalid setup disables new runs.
+# Default: 4 / 7 / 12 / 3.2
+DungeonMaster.Geometry.NarrowBossHeight = 4
+DungeonMaster.Geometry.MediumBossHeight = 7
+DungeonMaster.Geometry.LargeBossHeight = 12
+DungeonMaster.Geometry.TrashHeight = 3.2
+
+# Personal emblem rewards use the generated run's effective level, not the native map level.
+# A scaled level 80 Deadmines qualifies; a native level 80 map scaled below 80 does not.
+# New item, mail, mail attachment and claim delivery are saved together. The server counts days in UTC.
+# Default: 1
+DungeonMaster.Rewards.Emblems.Enable = 1
+# Range: 1-80; invalid values use 80.
+# Default: 80
+DungeonMaster.Rewards.Emblems.MinEncounterLevel = 80
+DungeonMaster.Rewards.Emblems.MinPlayerLevel = 80
+# Bot recipients are normally excluded from personal rewards; bots still count for admission/combat.
+# Default: 0
+DungeonMaster.Rewards.Emblems.BotRecipients = 0
+# Zero means no daily cap. A cap-limited claim retains its original decision across retries/day changes.
+# Range: 0-10000; invalid values disable emblem rewards.
+# Default: 0
+DungeonMaster.Rewards.Emblems.DailyCap = 0
+
+# Party gives Emblem of Triumph; Raid10/25 gives Emblem of Frost, independently of difficulty.
+# Item 0 disables that mode. Custom IDs require a valid server/client item definition.
+# Default: 47241 / 49426 / 49426
+DungeonMaster.Rewards.Emblems.Party.Item = 47241
+DungeonMaster.Rewards.Emblems.Raid10.Item = 49426
+DungeonMaster.Rewards.Emblems.Raid25.Item = 49426
+
+# Boss and completion are separate exactly-once events; the final boss may award both.
+# Range: 0-100 per event; zero disables that event, invalid values disable that emblem profile.
+# Default: 1 per boss / 2 on completion
+DungeonMaster.Rewards.Emblems.Party.Normal.PerBoss = 1
+DungeonMaster.Rewards.Emblems.Party.Normal.Completion = 2
+DungeonMaster.Rewards.Emblems.Party.Heroic.PerBoss = 1
+DungeonMaster.Rewards.Emblems.Party.Heroic.Completion = 2
+DungeonMaster.Rewards.Emblems.Party.Mythic.PerBoss = 1
+DungeonMaster.Rewards.Emblems.Party.Mythic.Completion = 2
+DungeonMaster.Rewards.Emblems.Raid10.Normal.PerBoss = 1
+DungeonMaster.Rewards.Emblems.Raid10.Normal.Completion = 2
+DungeonMaster.Rewards.Emblems.Raid10.Heroic.PerBoss = 1
+DungeonMaster.Rewards.Emblems.Raid10.Heroic.Completion = 2
+DungeonMaster.Rewards.Emblems.Raid10.Mythic.PerBoss = 1
+DungeonMaster.Rewards.Emblems.Raid10.Mythic.Completion = 2
+DungeonMaster.Rewards.Emblems.Raid25.Normal.PerBoss = 1
+DungeonMaster.Rewards.Emblems.Raid25.Normal.Completion = 2
+DungeonMaster.Rewards.Emblems.Raid25.Heroic.PerBoss = 1
+DungeonMaster.Rewards.Emblems.Raid25.Heroic.Completion = 2
+DungeonMaster.Rewards.Emblems.Raid25.Mythic.PerBoss = 1
+DungeonMaster.Rewards.Emblems.Raid25.Mythic.Completion = 2
+
+# Per-map boss counts default to the full native roster of the selected connected layout.
+# Optional DungeonMaster.Maps.<mapID>.BossMinimum / BossMaximum select a seeded valid prefix.
+# Both0 use the native roster. Both must otherwise be positive and minimum<=maximum<=layout arenas.
+# Invalid intervals disable that map. Naxxramas requires all15 canonical slots for its native hub portals.
+# Example (disabled/commented): Molten Core with5-10 bosses, full10 by default.
+# DungeonMaster.Maps.409.BossMinimum = 5
+# DungeonMaster.Maps.409.BossMaximum = 10
+
+# VisualScale.<CreatureType> now multiplies desired geometry heights once; it is captured per run.
+# Range: 0.1-3; invalid/non-finite values use 1.0. Default: 1.0 for every type.
+# Legacy Difficulty.* MobCountMultiplier applies only to legacy population density.
+# Expedition.MaximumMobs is an ACTIVE-actor budget, not a limit on the complete planned layout.
+# Rewards.ItemChance controls personal completion equipment; native XP is never manually awarded twice.
+
+# Entire roguelike run gold budget in copper, shared by every floor and the terminal bonus.
+# Range: 0..100000000. Snapshot at run admission; reload affects new runs only.
+DungeonMaster.Roguelike.GoldCapCopper = 100000000

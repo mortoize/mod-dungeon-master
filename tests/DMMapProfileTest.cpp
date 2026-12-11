@@ -1,0 +1,267 @@
+/* mod-dungeon-master — map/environment/geometry regressions, AGPL v3 */
+#include "DMMapProfile.h"
+
+#include <gtest/gtest.h>
+
+#include <algorithm>
+#include <set>
+#include <unordered_map>
+
+using namespace DungeonMaster::Expedition;
+
+namespace
+{
+EncounterAnchor const& Anchor(uint32_t mapId, uint32_t entry)
+{
+    auto profile = FindMapProfile(mapId);
+    for (auto const& layout : profile->Layouts)
+        for (auto const& anchor : layout.Encounters)
+            if (anchor.NativeEntry == entry)
+                return anchor;
+
+    throw std::out_of_range("Missing test arena");
+}
+}
+
+TEST(DMMapProfile, CompleteCatalogHasHonestStatusesAndSourceBackedEnabledLayouts)
+{
+    ASSERT_EQ(MapProfiles().size(), 77u);
+    std::set<uint32_t> ids;
+    uint32_t adapted = 0;
+    uint32_t excluded = 0;
+    for (auto const& profile : MapProfiles())
+    {
+        EXPECT_TRUE(ids.insert(profile.MapId).second);
+        EXPECT_FALSE(profile.Reason.empty());
+        if (profile.Status == MapSupport::Excluded)
+        {
+            ++excluded;
+            EXPECT_TRUE(profile.Layouts.empty());
+            EXPECT_FALSE(ChooseMapLayout(profile, 42));
+            continue;
+        }
+        EXPECT_FALSE(profile.Source.empty());
+        if (profile.Status != MapSupport::Adapted)
+        {
+            EXPECT_FALSE(ChooseMapLayout(profile, 42));
+            continue;
+        }
+        ++adapted;
+        ASSERT_FALSE(profile.Layouts.empty());
+        for (auto const& layout : profile.Layouts)
+        {
+            EXPECT_TRUE(ValidateMapLayout(profile, layout).empty()) << profile.MapId << ':' << layout.Name;
+            EXPECT_NE(layout.EntranceTriggerId, 0u);
+            EXPECT_FALSE(layout.EntranceSource.empty());
+        }
+        for (auto const& gate : profile.Gates)
+        {
+            EXPECT_NE(gate.ObjectEntry, 0u);
+            EXPECT_FALSE(gate.Source.empty());
+            for (auto encounter : gate.Encounters)
+            {
+                EXPECT_NE(encounter, 0u) << profile.MapId << ':' << gate.ObjectEntry;
+                EXPECT_TRUE(std::any_of(profile.Layouts.begin(), profile.Layouts.end(), [&](MapLayout const& layout)
+                {
+                    return std::any_of(layout.Encounters.begin(), layout.Encounters.end(),
+                        [&](EncounterAnchor const& anchor) { return anchor.EncounterId == encounter; });
+                }));
+            }
+        }
+    }
+    EXPECT_EQ(excluded, 3u);
+    EXPECT_GT(adapted, 31u);
+    EXPECT_EQ(FindMapProfile(578)->Status, MapSupport::SourceProfiled);
+    EXPECT_EQ(FindMapProfile(616)->Status, MapSupport::SourceProfiled);
+    EXPECT_EQ(FindMapProfile(631)->Status, MapSupport::SourceProfiled);
+}
+
+TEST(DMMapProfile, FullDungeonAndRaidRostersIncludeEventBossArenas)
+{
+    for (auto const& expected : {std::pair{36u, 7u}, std::pair{409u, 10u}, std::pair{533u, 15u}})
+    {
+        auto profile = FindMapProfile(expected.first);
+        ASSERT_TRUE(profile);
+        EXPECT_EQ(profile->Status, MapSupport::Adapted);
+        ASSERT_EQ(profile->Layouts.size(), 1u);
+        EXPECT_EQ(SelectEncounterAnchors(profile->Layouts[0], 123).size(), expected.second);
+    }
+    auto const& sneed = Anchor(36, 643);
+    EXPECT_TRUE(sneed.EventSpawn);
+    EXPECT_NE(sneed.Source.find("642"), std::string::npos);
+    EXPECT_NE(sneed.X, 0);
+    auto const& ragnaros = Anchor(409, 11502);
+    EXPECT_TRUE(ragnaros.EventSpawn);
+    EXPECT_EQ(ragnaros.Prerequisites, (std::vector<uint32_t>{Anchor(409, 12018).EncounterId}));
+    auto const& naxx = FindMapProfile(533)->Layouts[0];
+    EXPECT_EQ(naxx.Encounters[0].NativeEntry, 16028u);
+    EXPECT_EQ(naxx.Encounters[8].NativeEntry, 15952u);
+    EXPECT_EQ(naxx.Encounters[12].NativeEntry, 16065u);
+    EXPECT_EQ(naxx.Encounters[13].NativeEntry, 15989u);
+    EXPECT_EQ(naxx.Encounters[14].NativeEntry, 15990u);
+}
+
+TEST(DMMapProfile, DisconnectedWingsHaveSeparateRostersAndEntrances)
+{
+    for (uint32_t mapId : {189u, 429u})
+    {
+        auto profile = FindMapProfile(mapId);
+        ASSERT_TRUE(profile);
+        EXPECT_EQ(profile->Layouts.size(), mapId == 189 ? 4u : 3u);
+        std::set<uint32_t> encounters;
+        std::set<uint32_t> entrances;
+        for (auto const& layout : profile->Layouts)
+        {
+            entrances.insert(layout.EntranceTriggerId);
+            for (auto const& anchor : layout.Encounters)
+            {
+                EXPECT_TRUE(encounters.insert(anchor.EncounterId).second);
+            }
+        }
+        EXPECT_EQ(entrances.size(), profile->Layouts.size());
+    }
+}
+
+TEST(DMMapProfile, CannonRequiresGuardianAndPowderAndConsumesOnlyOnce)
+{
+    auto profile = FindMapProfile(36);
+    std::unordered_map<uint32_t, EncounterStatus> states;
+    EnvironmentDirector director(*profile, profile->Layouts[0], [&](uint32_t id) { return states[id]; });
+    EXPECT_EQ(director.ObjectPolicy(16398, 1), EnvironmentObject::Interaction);
+    EXPECT_EQ(director.ObjectPolicy(17155, 3), EnvironmentObject::UtilityChest);
+    EXPECT_EQ(director.ObjectPolicy(75293, 3), EnvironmentObject::BlockReward);
+    EXPECT_EQ(director.ObjectPolicy(999, 6), EnvironmentObject::Native);
+    ASSERT_TRUE(director.GateOpen(16397));
+    EXPECT_FALSE(*director.GateOpen(16397));
+    EXPECT_FALSE(director.UseObject(16398, true).Allowed);
+    states[Anchor(36, 1763).EncounterId] = EncounterStatus::Done;
+    EXPECT_FALSE(director.UseObject(16398, false).Allowed);
+    EXPECT_FALSE(director.UseObject(16398, true, true).Allowed);
+    auto activation = director.UseObject(16398, true);
+    EXPECT_TRUE(activation.Allowed);
+    EXPECT_TRUE(activation.Changed);
+    EXPECT_EQ(activation.ConsumeItem, 5397u);
+    EXPECT_TRUE(*director.GateOpen(16397));
+    auto repeated = director.UseObject(16398, false);
+    EXPECT_TRUE(repeated.Allowed);
+    EXPECT_FALSE(repeated.Changed);
+    EXPECT_EQ(repeated.ConsumeItem, 0u);
+    director.Reset();
+    EXPECT_FALSE(*director.GateOpen(16397));
+}
+
+TEST(DMMapProfile, FourBraziersRequireAllOwnedWavesToDieAndResetCleanly)
+{
+    auto profile = FindMapProfile(48);
+    EnvironmentDirector director(*profile, profile->Layouts[0], [](uint32_t) { return EncounterStatus::Done; });
+    for (uint32_t entry = 21118; entry <= 21121; ++entry)
+    {
+        auto result = director.UseObject(entry);
+        ASSERT_TRUE(result.Allowed);
+        ASSERT_EQ(result.WaveSize, 3u);
+        EXPECT_FALSE(director.InteractionComplete(entry));
+        EXPECT_FALSE(director.UseObject(entry).Changed);
+    }
+    EXPECT_FALSE(*director.GateOpen(21117));
+    for (uint32_t entry = 21118; entry <= 21121; ++entry)
+        for (uint32_t death = 0; death < 3; ++death)
+            director.EventActorDied(entry);
+
+    EXPECT_TRUE(*director.GateOpen(21117));
+    director.EventActorDied(21121);
+    EXPECT_TRUE(*director.GateOpen(21117));
+    director.ResetEvent(21121);
+    EXPECT_FALSE(*director.GateOpen(21117));
+}
+
+TEST(DMMapProfile, PanelsAndContainmentSpheresUseTheSameAuthoritativeEncounterState)
+{
+    auto profile = FindMapProfile(545);
+    std::unordered_map<uint32_t, EncounterStatus> states;
+    EnvironmentDirector director(*profile, profile->Layouts[0], [&](uint32_t id) { return states[id]; });
+    EXPECT_FALSE(director.UseObject(184125).Allowed);
+    states[Anchor(545, 17797).EncounterId] = EncounterStatus::Done;
+    EXPECT_TRUE(director.UseObject(184125).Allowed);
+    EXPECT_FALSE(*director.GateOpen(183049));
+    states[Anchor(545, 17796).EncounterId] = EncounterStatus::Done;
+    EXPECT_TRUE(director.UseObject(184126).Allowed);
+    EXPECT_TRUE(*director.GateOpen(183049));
+
+    auto nexus = FindMapProfile(576);
+    EnvironmentDirector spheres(*nexus, nexus->Layouts[0], [](uint32_t) { return EncounterStatus::Done; });
+    auto finalBoss = Anchor(576, 26723).EncounterId;
+    EXPECT_FALSE(spheres.EncounterAvailable(finalBoss));
+    for (uint32_t entry : {188526u, 188527u, 188528u})
+    {
+        EXPECT_TRUE(spheres.UseObject(entry).Allowed);
+    }
+    EXPECT_TRUE(spheres.EncounterAvailable(finalBoss));
+}
+
+TEST(DMMapProfile, RoomGatesCloseOnlyDuringCombatAndFuturePassagesRemainInTheGraph)
+{
+    auto profile = FindMapProfile(533);
+    std::unordered_map<uint32_t, EncounterStatus> states;
+    EnvironmentDirector director(*profile, profile->Layouts[0], [&](uint32_t id) { return states[id]; });
+    EXPECT_TRUE(*director.GateOpen(181126));
+    states[Anchor(533, 15956).EncounterId] = EncounterStatus::InProgress;
+    EXPECT_FALSE(*director.GateOpen(181126));
+    states[Anchor(533, 15956).EncounterId] = EncounterStatus::NotStarted;
+    EXPECT_TRUE(*director.GateOpen(181126));
+    EXPECT_TRUE(ValidateMapLayout(*profile, profile->Layouts[0]).empty());
+    EXPECT_FALSE(director.EncounterAvailable(Anchor(533, 15989).EncounterId));
+    for (uint32_t entry : {15952u, 15928u, 16011u, 16065u})
+        states[Anchor(533, entry).EncounterId] = EncounterStatus::Done;
+
+    EXPECT_TRUE(director.EncounterAvailable(Anchor(533, 15989).EncounterId));
+}
+
+TEST(DMMapProfile, TargetsAircraftAndFlightOnlyActorsAreExcludedButGroundCombatTypesRemain)
+{
+    CombatActorFacts facts;
+    facts.Entry = 1;
+    facts.Name = "Clockwork Warrior";
+    facts.CreatureType = 9;
+    facts.GroundMovement = true;
+    facts.HasUsableModel = true;
+    EXPECT_TRUE(CombatActorRejection(facts).empty());
+    facts.Name = "Ancient Ground Dragon";
+    facts.CreatureType = 2;
+    EXPECT_TRUE(CombatActorRejection(facts).empty());
+    for (char const* name : {"Archery Target", "Practice Target", "Doctor Weavil's Flying Machine", "Test Dummy", "Invisible Stalker"})
+    {
+        facts.Name = name;
+        EXPECT_FALSE(CombatActorRejection(facts).empty());
+    }
+    facts.Name = "Aerial Drake";
+    facts.GroundMovement = false;
+    facts.FlightMovement = true;
+    EXPECT_FALSE(CombatActorRejection(facts).empty());
+    facts.GroundMovement = true;
+    facts.VehicleId = 1;
+    EXPECT_FALSE(CombatActorRejection(facts).empty());
+    facts.VehicleId = 0;
+    facts.EnvironmentHelper = true;
+    EXPECT_FALSE(CombatActorRejection(facts).empty());
+}
+
+TEST(DMMapProfile, LargeRoomsAllowLargeModelsWithoutLettingReachOrLaterPhasesClip)
+{
+    std::vector<GeometrySample> roomy = {{20, 25, 0, true}, {18, 22, .5f, true}, {19, 24, -.5f, true}};
+    auto large = FitArenaModel(4, 3, 1, 1, 22, true, roomy);
+    ASSERT_TRUE(large.Fits()) << large.Reason;
+    EXPECT_FLOAT_EQ(large.FinalHeight, 12);
+    EXPECT_LE(large.CombatReach, 5);
+    std::vector<GeometrySample> narrow = {{6, 8, 0, true}, {5, 6, 1, true}};
+    auto small = FitArenaModel(4, 3, 1, 1, 6, true, narrow);
+    ASSERT_TRUE(small.Fits());
+    EXPECT_FLOAT_EQ(small.FinalHeight, 4);
+    EXPECT_GT(large.FinalHeight, small.FinalHeight);
+    auto enlargedPhase = FitArenaModel(4, 3, 1, 2, 22, true, roomy);
+    ASSERT_TRUE(enlargedPhase.Fits());
+    EXPECT_LE(4 * enlargedPhase.Scale * 2, 18 * .9f);
+    EXPECT_LE(3 * enlargedPhase.Scale * 2, 22 * .85f);
+    roomy.push_back({2, 1, 3, true});
+    EXPECT_FALSE(FitArenaModel(4, 3, 1, 1, 22, true, roomy).Fits());
+    EXPECT_FALSE(FitArenaModel(4, 3, 1, 1, 22, true, {}).Fits());
+}

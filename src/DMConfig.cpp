@@ -6,9 +6,11 @@
 #include "DMConfig.h"
 #include "Config.h"
 #include "DBCStores.h"
+#include "DMMapProfile.h"
 #include "Log.h"
 
 #include <algorithm>
+#include <cmath>
 #include <sstream>
 
 namespace DungeonMaster
@@ -101,14 +103,14 @@ void DMConfig::LoadConfig(bool reload)
     _rareHealthMult  = sConfigMgr->GetOption<float> ("DungeonMaster.Scaling.RareHealthMult",  4.0f);
     _rareDamageMult  = sConfigMgr->GetOption<float> ("DungeonMaster.Scaling.RareDamageMult",  2.0f);
     _recentCreatureEntries = sConfigMgr->GetOption<uint32>("DungeonMaster.Variety.RecentEntries", 12);
-    _visualScaleBeast = std::clamp(sConfigMgr->GetOption<float>("DungeonMaster.VisualScale.Beast", 1.0f), 0.55f, 1.0f);
-    _visualScaleDragonkin = std::clamp(sConfigMgr->GetOption<float>("DungeonMaster.VisualScale.Dragonkin", 0.85f), 0.55f, 1.0f);
-    _visualScaleDemon = std::clamp(sConfigMgr->GetOption<float>("DungeonMaster.VisualScale.Demon", 0.95f), 0.55f, 1.0f);
-    _visualScaleElemental = std::clamp(sConfigMgr->GetOption<float>("DungeonMaster.VisualScale.Elemental", 0.90f), 0.55f, 1.0f);
-    _visualScaleGiant = std::clamp(sConfigMgr->GetOption<float>("DungeonMaster.VisualScale.Giant", 0.70f), 0.55f, 1.0f);
-    _visualScaleUndead = std::clamp(sConfigMgr->GetOption<float>("DungeonMaster.VisualScale.Undead", 1.0f), 0.55f, 1.0f);
-    _visualScaleHumanoid = std::clamp(sConfigMgr->GetOption<float>("DungeonMaster.VisualScale.Humanoid", 1.0f), 0.55f, 1.0f);
-    _visualScaleMechanical = std::clamp(sConfigMgr->GetOption<float>("DungeonMaster.VisualScale.Mechanical", 0.90f), 0.55f, 1.0f);
+    _visualScaleBeast = sConfigMgr->GetOption<float>("DungeonMaster.VisualScale.Beast", 1.0f);
+    _visualScaleDragonkin = sConfigMgr->GetOption<float>("DungeonMaster.VisualScale.Dragonkin", 1.0f);
+    _visualScaleDemon = sConfigMgr->GetOption<float>("DungeonMaster.VisualScale.Demon", 1.0f);
+    _visualScaleElemental = sConfigMgr->GetOption<float>("DungeonMaster.VisualScale.Elemental", 1.0f);
+    _visualScaleGiant = sConfigMgr->GetOption<float>("DungeonMaster.VisualScale.Giant", 1.0f);
+    _visualScaleUndead = sConfigMgr->GetOption<float>("DungeonMaster.VisualScale.Undead", 1.0f);
+    _visualScaleHumanoid = sConfigMgr->GetOption<float>("DungeonMaster.VisualScale.Humanoid", 1.0f);
+    _visualScaleMechanical = sConfigMgr->GetOption<float>("DungeonMaster.VisualScale.Mechanical", 1.0f);
 
     // Timers
     _cooldownMinutes   = sConfigMgr->GetOption<uint32>("DungeonMaster.Cooldown.Minutes",     5);
@@ -137,6 +139,61 @@ void DMConfig::LoadConfig(bool reload)
     _roguelikeThirdAffixTier  = sConfigMgr->GetOption<uint32>("DungeonMaster.Roguelike.ThirdAffixTier",     10);
     _roguelikeMaxBuffs        = sConfigMgr->GetOption<uint32>("DungeonMaster.Roguelike.MaxBuffs",            20);
     _roguelikeVendorEnabled = sConfigMgr->GetOption<bool>("DungeonMaster.Roguelike.VendorEnable", true);
+
+    auto validFloat = [](float& value, float fallback, float low, float high, char const* key)
+    {
+        if (!std::isfinite(value) || value < low || value > high)
+        {
+            LOG_ERROR("module", "DungeonMaster: invalid {}; using {}", key, fallback);
+            value = fallback;
+        }
+    };
+    validFloat(_visualScaleBeast, 1, .1f, 3, "VisualScale.Beast");
+    validFloat(_visualScaleDragonkin, 1, .1f, 3, "VisualScale.Dragonkin");
+    validFloat(_visualScaleDemon, 1, .1f, 3, "VisualScale.Demon");
+    validFloat(_visualScaleElemental, 1, .1f, 3, "VisualScale.Elemental");
+    validFloat(_visualScaleGiant, 1, .1f, 3, "VisualScale.Giant");
+    validFloat(_visualScaleUndead, 1, .1f, 3, "VisualScale.Undead");
+    validFloat(_visualScaleHumanoid, 1, .1f, 3, "VisualScale.Humanoid");
+    validFloat(_visualScaleMechanical, 1, .1f, 3, "VisualScale.Mechanical");
+    validFloat(_xpMultiplier, 1, 0, 100, "Rewards.XPMultiplier");
+    validFloat(_eliteDamageMult, 1.5f, .1f, 100, "Scaling.EliteDamageMult");
+    validFloat(_eliteHealthMult, 2, .1f, 1000, "Scaling.EliteHealthMult");
+    validFloat(_bossDamageMult, 1.5f, .1f, 100, "Scaling.BossDamageMult");
+    validFloat(_bossHealthMult, 8, .1f, 10000, "Scaling.BossHealthMult");
+    validFloat(_rareHealthMult, 4, .1f, 1000, "Scaling.RareHealthMult");
+    validFloat(_rareDamageMult, 2, .1f, 100, "Scaling.RareDamageMult");
+    validFloat(_aggroRadius, 15, 2, 60, "Dungeon.AggroRadius");
+    validFloat(_roguelikeHpScaling, .1f, 0, 10, "Roguelike.HpScalingPerTier");
+    validFloat(_roguelikeDmgScaling, .08f, 0, 10, "Roguelike.DmgScalingPerTier");
+    validFloat(_roguelikeArmorScaling, .05f, 0, 10, "Roguelike.ArmorScalingPerTier");
+    validFloat(_roguelikeExpFactor, 1.15f, 1, 3, "Roguelike.ExponentialFactor");
+    auto validUInt = [](uint32& value, uint32 fallback, uint32 low, uint32 high, char const* key)
+    {
+        if (value < low || value > high)
+        {
+            LOG_ERROR("module", "DungeonMaster: invalid {}; using {}", key, fallback);
+            value = fallback;
+        }
+    };
+    validUInt(_itemChance, 80, 0, 100, "Rewards.ItemChance");
+    validUInt(_rareChance, 40, 0, 100, "Rewards.RareChance");
+    validUInt(_epicChance, 15, 0, 100, "Rewards.EpicChance");
+    validUInt(_eliteChance, 20, 0, 100, "Dungeon.EliteChance");
+    validUInt(_rareSpawnChance, 5, 0, 100, "Dungeon.RareSpawnChance");
+    validUInt(_bossCount, 1, 1, 40, "Dungeon.BossCount");
+    validUInt(_roguelikeTransitionDelay, 30, 0, 300, "Roguelike.TransitionDelay");
+    validUInt(_cooldownMinutes, 5, 0, 1440, "Cooldown.Minutes");
+    validUInt(_timeLimitMinutes, 30, 1, 10080, "TimeLimit.Minutes");
+    validUInt(_completionTeleportDelay, 30, 0, 300, "Completion.TeleportDelay");
+    validUInt(_maxConcurrentRuns, 20, 1, 100, "MaxConcurrentRuns");
+    if (_roguelikeMaxBuffs > 255)
+    {
+        LOG_ERROR("module", "DungeonMaster: Roguelike.MaxBuffs outside 0-255; using 20");
+        _roguelikeMaxBuffs = 20;
+    }
+    if (!_roguelikeExpThreshold || _roguelikeExpThreshold > 1000)
+        _roguelikeExpThreshold = 5;
 
     // White / black lists
     _dungeonWhitelist.clear();
@@ -181,6 +238,15 @@ void DMConfig::LoadDifficulties()
             t.MobCountMultiplier = std::stof(parts[6]);
         } catch (...) {
             LOG_ERROR("module", "DungeonMaster: Bad difficulty entry #{}", i);
+            continue;
+        }
+        if (t.MinLevel < 1 || t.MaxLevel > 80 || t.MinLevel > t.MaxLevel
+            || !std::isfinite(t.HealthMultiplier) || t.HealthMultiplier <= 0 || t.HealthMultiplier > 1000
+            || !std::isfinite(t.DamageMultiplier) || t.DamageMultiplier <= 0 || t.DamageMultiplier > 100
+            || !std::isfinite(t.RewardMultiplier) || t.RewardMultiplier < 0 || t.RewardMultiplier > 100
+            || !std::isfinite(t.MobCountMultiplier) || t.MobCountMultiplier <= 0 || t.MobCountMultiplier > 5)
+        {
+            LOG_ERROR("module", "DungeonMaster: invalid difficulty bounds #{}; disabled", i);
             continue;
         }
         _difficulties.push_back(t);
@@ -309,6 +375,17 @@ void DMConfig::LoadDungeons()
         info.IsAvailable = true;
         _dungeons.push_back(info);
     }
+    for (auto const& profile : Expedition::MapProfiles())
+    {
+        if (profile.Status == Expedition::MapSupport::Excluded || !IsDungeonAllowed(profile.MapId)
+            || GetDungeon(profile.MapId))
+            continue;
+
+        DungeonInfo info;
+        info.MapId = profile.MapId;
+        info.Name = profile.Name;
+        _dungeons.push_back(info);
+    }
 }
 
 // Utility
@@ -356,7 +433,9 @@ std::vector<const DungeonInfo*> DMConfig::GetDungeonsForLevel(uint8 minLevel, ui
 {
     std::vector<const DungeonInfo*> out;
     for (const auto& d : _dungeons)
-        if (d.MapId != 249 && d.MapId != 409 && d.MapId != 533
+        if (auto map = sMapStore.LookupEntry(d.MapId); map && !map->IsRaid()
+            && Expedition::FindMapProfile(d.MapId)
+            && Expedition::FindMapProfile(d.MapId)->Status == Expedition::MapSupport::Adapted
             && d.MaxLevel >= minLevel && d.MinLevel <= maxLevel && d.IsAvailable)
             out.push_back(&d);
     return out;

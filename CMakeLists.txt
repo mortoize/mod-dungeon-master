@@ -6,7 +6,14 @@ set_property(
   GLOBAL APPEND PROPERTY ACORE_MODULE_TEST_SOURCES
   "${CMAKE_CURRENT_LIST_DIR}/tests/DMBossSpawnQueryTest.cpp"
   "${CMAKE_CURRENT_LIST_DIR}/tests/DMExpeditionPolicyTest.cpp"
-  "${CMAKE_CURRENT_LIST_DIR}/src/DMExpeditionPolicy.cpp")
+  "${CMAKE_CURRENT_LIST_DIR}/src/DMExpeditionPolicy.cpp"
+  "${CMAKE_CURRENT_LIST_DIR}/src/DMRunPolicy.cpp"
+  "${CMAKE_CURRENT_LIST_DIR}/src/DMEncounterPolicy.cpp"
+  "${CMAKE_CURRENT_LIST_DIR}/src/DMMapProfile.cpp"
+  "${CMAKE_CURRENT_LIST_DIR}/src/DMMapProfileData.cpp"
+  "${CMAKE_CURRENT_LIST_DIR}/tests/DMEncounterPolicyTest.cpp"
+  "${CMAKE_CURRENT_LIST_DIR}/tests/DMRunPolicyTest.cpp"
+  "${CMAKE_CURRENT_LIST_DIR}/tests/DMMapProfileTest.cpp")
 
 set_property(
   GLOBAL APPEND PROPERTY ACORE_MODULE_TEST_INCLUDES

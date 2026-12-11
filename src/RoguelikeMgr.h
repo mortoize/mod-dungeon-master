@@ -28,7 +28,9 @@ public:
 
     // Run lifecycle
     bool StartRun(Player* leader, uint32 difficultyId, uint32 themeId, bool scaleToParty = true);
+    void RecordCompletedFloor(uint32 runId, Session const& session);
     void OnDungeonCompleted(uint32 runId, uint32 sessionId);
+    void OnFloorLeaderChanged(uint32 runId, uint32 sessionId, ObjectGuid leader);
     void OnPartyWipe(uint32 runId);
     void EndRun(uint32 runId, bool announceResults);
     void AbandonRun(uint32 runId);
@@ -51,6 +53,8 @@ public:
     std::string GetActiveAffixNames(uint32 runId) const;
 
     // Buff system
+    void RecordCompletedFloorRecipient(uint32 runId, ObjectGuid player, uint8 level,
+        std::array<std::vector<uint32>, 3> choices);
     void IncrementBuffStacks(uint32 runId);
     void ApplyBuffStacks(Player* player, uint32 runId);
     void RemoveBuffStacks(Player* player, uint32 runId);

@@ -7,8 +7,11 @@
 #define ROGUELIKE_TYPES_H
 
 #include "Define.h"
+#include "DMTypes.h"
 #include "ObjectGuid.h"
 #include "Position.h"
+
+#include <array>
 #include <string>
 #include <vector>
 
@@ -61,6 +64,16 @@ struct RoguelikePlayerData
     ObjectGuid  PlayerGuid;
     Position    OriginalPosition;
     uint32      OriginalMapId = 0;
+    uint8 RewardLevel = 1;
+    uint32 LastCompletedTier = 0;
+    uint32 HighestAttemptedTier = 1;
+    uint32 FloorsCleared = 0;
+    uint32 MobsKilled = 0;
+    uint32 BossesKilled = 0;
+    uint32 Deaths = 0;
+    bool IsBot = false;
+    bool EarnedCompletion = false;
+    std::array<std::vector<uint32>, 3> RewardChoices;
 };
 
 struct RoguelikeRun
@@ -72,13 +85,35 @@ struct RoguelikeRun
     uint32  ThemeId              = 0;       // 0 = random each floor
     uint32  BaseDifficultyId     = 0;
     bool    ScaleToParty         = true;
+    uint64 RewardRunId = 0;
+    uint64 LastRecordedFloorRunId = 0;
+    bool WipeEnding = false;
+    uint32 GoldRemaining = 100000000;
+    uint32 CooldownSeconds = 300;
+    DifficultyTier DifficultySnapshot;
+    Expedition::RunRules RulesSnapshot;
+    Expedition::EncounterSettings EncounterSnapshot;
+    Expedition::GeometrySettings GeometrySnapshot;
+    Expedition::Profile ProfileSnapshot;
+    std::vector<Expedition::Mechanic> MechanicCatalog;
+    std::vector<Theme> ThemeCatalog;
+    std::vector<uint32> MapCatalog;
+    uint32 AffixStartTier = 3;
+    uint32 SecondAffixTier = 6;
+    uint32 ThirdAffixTier = 10;
 
     uint32  CurrentTier          = 1;
     uint32  CurrentSessionId     = 0;
     uint32  DungeonsCleared      = 0;
     uint32  PreviousMapId        = 0;
 
-    uint32  BuffStacks = 0;                 // +10% all stats per stack (BoK aura with visual stacks)
+    uint32 BuffStacks = 0;
+    uint32 MaximumBuffs = 20;
+    float HpGrowth = .10f;
+    float DamageGrowth = .08f;
+    float ArmorGrowth = .05f;
+    uint32 ExponentialThreshold = 5;
+    float ExponentialFactor = 1.15f;
 
     std::vector<RoguelikeAffix> ActiveAffixes;
     std::vector<RoguelikePlayerData> Players;

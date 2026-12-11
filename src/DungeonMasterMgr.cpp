@@ -11,13 +11,16 @@
 #include "DBCStores.h"
 #include "DMBossSpawnQuery.h"
 #include "DMConfig.h"
+#include "DMEncounterAI.h"
 #include "DMExpeditionRuntime.h"
+#include "DMRewardService.h"
 #include "DatabaseEnv.h"
 #include "GameObject.h"
 #include "GameTime.h"
 #include "GridNotifiers.h"
 #include "GridNotifiersImpl.h"
 #include "Group.h"
+#include "GroupMgr.h"
 #include "InstanceSaveMgr.h"
 #include "InstanceScript.h"
 #include "Item.h"
@@ -30,9 +33,12 @@
 #include "ObjectMgr.h"
 #include "PathGenerator.h"
 #include "Player.h"
+#include "PublicEncounterHazards.h"
+#include "Random.h"
 #include "RoguelikeMgr.h"
 #include "SpellAuraEffects.h"
 #include "SpellAuras.h"
+#include "StringFormat.h"
 #include "TemporarySummon.h"
 #include "World.h"
 #include "WorldSession.h"
@@ -41,6 +47,7 @@
 #include <atomic>
 #include <cmath>
 #include <cstdio>
+#include <limits>
 #include <random>
 #include <set>
 
@@ -58,15 +65,39 @@ static float RandFloat(float lo, float hi) { return std::uniform_real_distributi
 template<typename T>
 static T DrawContent(Session const* session, T low, T high)
 {
-    return session && session->ExpeditionRun
+    return session
         ? low + T(session->ContentRandom.Next(uint32(high - low + 1))) : RandInt<T>(low, high);
 }
 
 template<typename T>
 static T DrawLoot(Session const* session, T low, T high)
 {
-    return session && session->ExpeditionRun
+    return session
         ? low + T(session->LootRandom.Next(uint32(high - low + 1))) : RandInt<T>(low, high);
+}
+
+namespace
+{
+class ScopedLootRandom
+{
+public:
+    ScopedLootRandom(Session const* session, uint64 event) : _session(session)
+    {
+        if (_session)
+        {
+            _saved = _session->LootRandom;
+            _session->LootRandom = Expedition::RandomStream(_session->Seed, event);
+        }
+    }
+    ~ScopedLootRandom()
+    {
+        if (_session)
+            _session->LootRandom = _saved;
+    }
+private:
+    Session const* _session;
+    Expedition::RandomStream _saved;
+};
 }
 
 // Aggressive AI for DM-spawned creatures; patrols 5 yd radius, active aggro, hooks JustDied for loot
@@ -76,20 +107,23 @@ public:
     explicit DungeonMasterCreatureAI(Creature* creature)
         : CreatureAI(creature), _patrolStarted(false), _aggroScanTimer(0) {}
 
+    void Reset() override { NormalizeGeneratedCombatActor(me); }
+
     // Active aggro detection — overrides the default which has many silent skips
     void MoveInLineOfSight(Unit* who) override
     {
         if (!who || !me->IsAlive() || me->IsInCombat() || me->HasReactState(REACT_PASSIVE))
             return;
 
-        if (who->GetTypeId() != TYPEID_PLAYER)
+        if (!who->IsPlayer())
             return;
 
         Player* player = who->ToPlayer();
         if (!player || !player->IsAlive() || player->IsGameMaster())
             return;
 
-        float aggroRange = sDMConfig->GetAggroRadius();
+        Session* session = sDungeonMasterMgr->GetSessionByInstance(me->GetInstanceId());
+        float aggroRange = session ? session->Rules.AggroRadius : 15.0f;
         if (me->IsWithinDistInMap(player, aggroRange)
             && me->IsHostileTo(player)
             && me->IsWithinLOSInMap(player))
@@ -103,6 +137,14 @@ public:
 
     void UpdateAI(uint32 diff) override
     {
+        Expedition::VisualScaleLimit visual;
+        if (me->IsInCombat() && sDungeonMasterMgr->GetOwnedVisual(me->GetGUID(), me->GetInstanceId(), visual)
+            && visual.MovementRadius > 0 && me->GetDistance(me->GetHomePosition()) > visual.MovementRadius)
+        {
+            EnterEvadeMode(EVADE_REASON_BOUNDARY);
+            return;
+        }
+
         if (!UpdateVictim())
         {
             // Start random patrol movement when idle
@@ -118,7 +160,8 @@ public:
             if (_aggroScanTimer >= 1000 && me->IsAlive())
             {
                 _aggroScanTimer = 0;
-                float aggroRange = sDMConfig->GetAggroRadius();
+                Session* session = sDungeonMasterMgr->GetSessionByInstance(me->GetInstanceId());
+                float aggroRange = session ? session->Rules.AggroRadius : 15.0f;
 
                 Map::PlayerList const& players = me->GetMap()->GetPlayers();
                 float closest = aggroRange;
@@ -186,8 +229,8 @@ uint32 Session::GetAlivePlayerCount() const
     for (const auto& pd : Players)
     {
         Player* p = ObjectAccessor::FindPlayer(pd.PlayerGuid);
-        if (p && p->IsAlive() && (!ExpeditionRun || Expedition::SameInstance(
-            MapId, InstanceId, p->GetMapId(), p->GetInstanceId()))) ++n;
+        if (p && p->IsAlive() && Expedition::SameInstance(MapId, InstanceId, p->GetMapId(), p->GetInstanceId()))
+            ++n;
     }
     return n;
 }
@@ -199,8 +242,8 @@ bool Session::IsGroupInCombat() const
     for (const auto& pd : Players)
     {
         Player* p = ObjectAccessor::FindPlayer(pd.PlayerGuid);
-        if (p && p->IsAlive() && p->IsInCombat() && (!ExpeditionRun || Expedition::SameInstance(
-            MapId, InstanceId, p->GetMapId(), p->GetInstanceId())))
+        if (p && p->IsAlive() && p->IsInCombat() && Expedition::SameInstance(
+            MapId, InstanceId, p->GetMapId(), p->GetInstanceId()))
             return true;
     }
     return false;
@@ -220,6 +263,13 @@ DungeonMasterMgr* DungeonMasterMgr::Instance()
 void DungeonMasterMgr::Initialize()
 {
     LOG_INFO("module", "DungeonMaster: Initializing...");
+    if (RewardServiceReady())
+        if (QueryResult result = CharacterDatabase.Query("SELECT guid,expires_at FROM dm_cooldowns WHERE expires_at>UNIX_TIMESTAMP()"))
+            do
+            {
+                _cooldowns[ObjectGuid::Create<HighGuid::Player>((*result)[0].Get<uint32>())] = (*result)[1].Get<uint64>();
+            } while (result->NextRow());
+
     LoadFromDB();
     LOG_INFO("module", "DungeonMaster: Ready — {} creature types, {} bosses, {} dungeon bosses, {} reward items, {} loot items.",
         _creaturesByType.size(), _bossCreatures.size(), _dungeonBossPool.size(), _rewardItems.size(), _lootPool.size());
@@ -646,12 +696,13 @@ CreatureAI* CreateGeneratedTrashAI(Creature* creature)
 
 Session* DungeonMasterMgr::CreateSession(Player* leader, uint32 difficultyId,
                                           uint32 themeId, uint32 mapId,
-                                          bool scaleToParty)
+                                          bool scaleToParty, DifficultyTier const* difficultySnapshot,
+                                          Theme const* themeSnapshot, Expedition::RunRules const* rulesSnapshot)
 {
-    const DifficultyTier* diff  = sDMConfig->GetDifficulty(difficultyId);
-    const Theme*          theme = sDMConfig->GetTheme(themeId);
+    DifficultyTier const* diff = difficultySnapshot ? difficultySnapshot : sDMConfig->GetDifficulty(difficultyId);
+    Theme const* theme = themeSnapshot ? themeSnapshot : sDMConfig->GetTheme(themeId);
     const DungeonInfo*    dg    = sDMConfig->GetDungeon(mapId);
-    if (!diff || !theme || !dg)
+    if (!diff || !theme || (!dg && !Expedition::FindMapProfile(mapId)))
         return nullptr;
 
     std::lock_guard<std::recursive_mutex> lock(_sessionMutex);
@@ -660,7 +711,30 @@ Session* DungeonMasterMgr::CreateSession(Player* leader, uint32 difficultyId,
     if (!CanCreateNewSession())
         return nullptr;
 
+    uint8 admissionMinimum = rulesSnapshot ? rulesSnapshot->AdmissionMinimum : GetExpeditionSettings().Rules.AdmissionMinimum;
+    if (!sDMConfig->IsEnabled() || !leader || leader->GetLevel() < admissionMinimum)
+        return nullptr;
+
     Session s;
+    s.Rules = rulesSnapshot ? *rulesSnapshot : GetExpeditionSettings().Rules;
+    s.Rules.LegacyMobDensity = diff->MobCountMultiplier;
+    s.MechanicCatalog = AvailableEncounterMechanics();
+    s.EncounterRules = GetExpeditionSettings().EncounterRules;
+    s.GeometryRules = GetExpeditionSettings().GeometryRules;
+    s.RunProfile = Expedition::DefaultProfile(Expedition::Mode::Party, Expedition::Tier::Normal);
+    s.RunProfile.HealthMultiplier = diff->HealthMultiplier;
+    s.RunProfile.DamageMultiplier = diff->DamageMultiplier;
+    s.RunProfile.Entry.MinParticipants = 1;
+    if (!rulesSnapshot)
+        s.Rules.Emblems = GetExpeditionSettings().Emblems[0][0];
+    s.Rules.LegacyRewardMultiplier = diff->RewardMultiplier;
+    s.RunProfile.LootMin = 1;
+    s.RunProfile.LootMax = 284;
+    s.SelectedTheme = *theme;
+    s.Seed = (uint64(rand32()) << 32) | rand32();
+    s.RunId = s.Seed ? s.Seed : 1;
+    s.ContentRandom = Expedition::RandomStream(s.Seed, 0x434f4e54454e54ULL);
+    s.LootRandom = Expedition::RandomStream(s.Seed, 0x4c4f4f54ULL);
     s.SessionId    = _nextSessionId++;
     s.LeaderGuid   = leader->GetGUID();
     s.State        = SessionState::Preparing;
@@ -670,8 +744,7 @@ Session* DungeonMasterMgr::CreateSession(Player* leader, uint32 difficultyId,
     s.ScaleToParty = scaleToParty;
     s.StartTime    = GameTime::GetGameTime().count();
 
-    if (sDMConfig->IsTimeLimitEnabled())
-        s.TimeLimit = sDMConfig->GetTimeLimitMinutes() * 60;
+    s.TimeLimit = s.Rules.TimeLimitSeconds;
 
 
     if (scaleToParty)
@@ -704,6 +777,8 @@ Session* DungeonMasterMgr::CreateSession(Player* leader, uint32 difficultyId,
 
     PlayerSessionData ld;
     ld.PlayerGuid  = leader->GetGUID();
+    ld.StartingLevel = leader->GetLevel();
+    ld.IsBot = IsDungeonMasterBot(leader);
     ld.ReturnMapId = leader->GetMapId();
     ld.ReturnPosition = { leader->GetPositionX(), leader->GetPositionY(),
                           leader->GetPositionZ(), leader->GetOrientation() };
@@ -718,7 +793,12 @@ Session* DungeonMasterMgr::CreateSession(Player* leader, uint32 difficultyId,
             if (m && m != leader && m->IsInWorld())
             {
                 PlayerSessionData md;
+                if (m->GetLevel() < s.Rules.AdmissionMinimum)
+                    return nullptr;
+
                 md.PlayerGuid  = m->GetGUID();
+                md.StartingLevel = m->GetLevel();
+                md.IsBot = IsDungeonMasterBot(m);
                 md.ReturnMapId = m->GetMapId();
                 md.ReturnPosition = { m->GetPositionX(), m->GetPositionY(),
                                       m->GetPositionZ(), m->GetOrientation() };
@@ -727,6 +807,23 @@ Session* DungeonMasterMgr::CreateSession(Player* leader, uint32 difficultyId,
         }
     }
 
+    if (Group* group = leader->GetGroup(); group && (group->GetMembersCount() != s.Players.size()
+        || group->GetLeaderGUID() != leader->GetGUID()))
+        return nullptr;
+
+    for (auto const& participant : s.Players)
+        if (_playerToSession.count(participant.PlayerGuid))
+            return nullptr;
+
+    std::sort(s.Players.begin(), s.Players.end(), [](auto const& left, auto const& right)
+        { return left.PlayerGuid < right.PlayerGuid; });
+    std::vector<Expedition::Member> members;
+    for (auto const& participant : s.Players)
+        if (Player* player = ObjectAccessor::FindPlayer(participant.PlayerGuid))
+            members.push_back({player->GetLevel(), player->GetAverageItemLevelForDF()});
+
+    s.RunSnapshot = Expedition::Summarize(members);
+    s.LootLimits = Expedition::ResolveLootBand(s.RunProfile, s.EffectiveLevel);
     _activeSessions[s.SessionId] = s;
     for (const auto& pd : s.Players)
         _playerToSession[pd.PlayerGuid] = s.SessionId;
@@ -773,24 +870,79 @@ Session* DungeonMasterMgr::GetSessionByPlayer(ObjectGuid guid)
 
 bool DungeonMasterMgr::StartDungeon(Session* session)
 {
-    if (!session) return false;
+    if (!session || !session->Rules.Valid || !Expedition::ValidateEncounterSettings(session->EncounterRules).empty()
+        || session->MechanicCatalog.empty())
+        return false;
 
-    session->EntrancePos = GetDungeonEntrance(session->MapId);
-    if (session->EntrancePos.GetPositionX() == 0 &&
-        session->EntrancePos.GetPositionY() == 0 &&
-        session->EntrancePos.GetPositionZ() == 0)
+    auto profile = Expedition::FindMapProfile(session->MapId);
+    auto layout = profile ? (session->LayoutId ? Expedition::FindMapLayout(*profile, session->LayoutId)
+        : Expedition::ChooseMapLayout(*profile, session->Seed)) : nullptr;
+    if (!profile || profile->Status != Expedition::MapSupport::Adapted || !layout
+        || !Expedition::ValidateMapLayout(*profile, *layout).empty() || layout->EntranceSource.empty())
+        return false;
+
+    if (session->Encounters.empty())
     {
-        LOG_ERROR("module", "DungeonMaster: No entrance coords for map {}", session->MapId);
+        uint32 count = std::min<uint32>(session->Rules.LegacyBossCount, layout->Encounters.size());
+        session->Encounters = Expedition::SelectEncounterAnchors(*layout, session->Seed, count, count);
+        session->LayoutId = layout->Id;
+    }
+    if (session->Encounters.empty())
+        return false;
+
+    session->EntrancePos.Relocate(layout->EntranceX, layout->EntranceY, layout->EntranceZ, layout->EntranceO);
+    std::string error;
+    if (!ReservePrivateInstance(*session, error))
+    {
+        LOG_ERROR("module", "DungeonMaster: private reservation failed for session {}: {}", session->SessionId, error);
         return false;
     }
+    // Build the exact reserved map without moving any player. Native AI is already
+    // intercepted because reservation precedes map/grid construction.
+    Player* owner = ObjectAccessor::FindPlayer(session->LeaderGuid);
+    Map* created = owner ? sMapMgr->CreateMap(session->MapId, owner) : nullptr;
+    InstanceMap* map = created ? created->ToInstanceMap() : nullptr;
+    if (!map || !Expedition::SameInstance(session->MapId, session->InstanceId,
+        map->GetId(), map->GetInstanceId()))
+        return false;
+
+    map->LoadGrid(session->EntrancePos.GetPositionX(), session->EntrancePos.GetPositionY());
+    float entranceFloor = map->GetHeight(session->EntrancePos);
+    if (!std::isfinite(entranceFloor) || entranceFloor <= INVALID_HEIGHT
+        || std::abs(entranceFloor - session->EntrancePos.GetPositionZ()) > 5)
+        return false;
+
+    PopulateDungeon(session, map);
+    if (session->State == SessionState::Failed || session->TotalBosses != session->Encounters.size())
+        return false;
+
+    // Required arenas are proved one at a time, never an unbounded simultaneous
+    // population. Frozen fit metadata is reused when the staged actor activates.
+    for (auto& actor : session->SpawnedCreatures)
+        if (actor.IsBoss)
+        {
+            if (!SpawnPlannedActor(*session, actor, map) || !actor.GeometryPrepared)
+                return false;
+
+            ObjectGuid guid = actor.Guid;
+            actor.Life = Expedition::ActorLife::Unloaded;
+            ForgetOwnedCreature(guid, session->InstanceId);
+            if (Creature* probe = map->GetCreature(guid))
+                probe->DespawnOrUnsummon();
+
+            actor.Guid.Clear();
+        }
+    session->PreflightComplete = true;
     return true;
 }
 
 bool DungeonMasterMgr::TeleportPartyIn(Session* session)
 {
-    if (!session) return false;
+    if (!session || !session->PreflightComplete) return false;
     const DungeonInfo* dg = sDMConfig->GetDungeon(session->MapId);
-    if (!dg) return false;
+    auto profile = Expedition::FindMapProfile(session->MapId);
+    if (!dg && !profile)
+        return false;
 
     Position ent = session->EntrancePos;
     uint32 ok = 0;
@@ -825,7 +977,7 @@ bool DungeonMasterMgr::TeleportPartyIn(Session* session)
             snprintf(buf, sizeof(buf),
                 "|cFF00FF00[Dungeon Master]|r Welcome to |cFFFFFFFF%s|r! "
                 "Defeat the boss to claim your reward.",
-                dg->Name.c_str());
+                dg ? dg->Name.c_str() : profile->Name.c_str());
             ChatHandler(p->GetSession()).SendSysMessage(buf);
 
             if (session->RoguelikeRunId != 0 && sRoguelikeMgr->HasActiveAffixes(session->RoguelikeRunId))
@@ -863,7 +1015,7 @@ void DungeonMasterMgr::TeleportPartyOut(Session* session)
     {
         Player* p = ObjectAccessor::FindPlayer(pd.PlayerGuid);
         if (!p || !p->IsInWorld()) continue;
-        if (session->ExpeditionRun && !p->IsBeingTeleported()
+        if (!p->IsBeingTeleported()
             && !Expedition::SameInstance(session->MapId, session->InstanceId,
                 p->GetMapId(), p->GetInstanceId()))
             continue;
@@ -1036,24 +1188,13 @@ void DungeonMasterMgr::ClearDungeonCreatures(InstanceMap* map)
         if (pair.second && pair.second->IsInWorld())
             candidates.insert(pair.second->GetGUID());
 
-    for (auto const& reference : map->GetPlayers())
-        if (Player* player = reference.GetSource(); player && player->IsInWorld())
-        {
-            std::list<Creature*> nearby;
-            player->GetCreatureListWithEntryInGrid(nearby, 0, 5000.0f);
-            for (Creature* creature : nearby)
-                if (creature && creature->IsInWorld())
-                    candidates.insert(creature->GetGUID());
-
-            break;
-        }
-
     uint32 removed = 0;
     for (ObjectGuid guid : candidates)
     {
         Creature* creature = map->GetCreature(guid);
         if (!creature || !creature->IsInWorld() || creature->IsPet() || creature->IsGuardian()
             || creature->IsTotem() || creature->GetEntry() == sDMConfig->GetNpcEntry()
+            || Expedition::IsEnvironmentHelper(map->GetId(), creature->GetEntry())
             || creature->GetCharmerOrOwnerPlayerOrPlayerItself()
             || (creature->IsSummon() && creature->ToTempSummon()->GetSummonerGUID().IsPlayer()))
             continue;
@@ -1066,624 +1207,393 @@ void DungeonMasterMgr::ClearDungeonCreatures(InstanceMap* map)
         removed, map->GetId(), instanceId);
 }
 
-void DungeonMasterMgr::OpenAllDoors(InstanceMap* map)
-{
-    if (!map)
-        return;
-
-    std::vector<ObjectGuid> doors;
-    for (auto const& pair : map->GetGameObjectBySpawnIdStore())
-        if (GameObject* object = pair.second; object && object->IsInWorld()
-            && (object->GetGoType() == GAMEOBJECT_TYPE_DOOR || object->GetGoType() == GAMEOBJECT_TYPE_BUTTON))
-            doors.push_back(object->GetGUID());
-
-    for (ObjectGuid guid : doors)
-        if (GameObject* object = map->GetGameObject(guid); object && object->IsInWorld())
-            object->Delete();
-
-    LOG_DEBUG("module", "DungeonMaster: Removed {} doors from instance.", doors.size());
-}
-
 // Populate dungeon with themed creatures and bosses
 void DungeonMasterMgr::PopulateDungeon(Session* session, InstanceMap* map)
 {
-    if (!session || !map) return;
+    if (!session || !map || !Expedition::SameInstance(session->MapId, session->InstanceId,
+            map->GetId(), map->GetInstanceId()) || !session->SpawnedCreatures.empty())
+        return;
 
-    ObjectGuid referenceGuid;
-    if (session->ExpeditionRun)
-    {
-        for (auto const& entry : map->GetPlayers())
-            if (Player* player = entry.GetSource(); player && player->IsInWorld()
-                && session->HasPlayer(player->GetGUID()) && Expedition::SameInstance(
-                    session->MapId, session->InstanceId, player->GetMapId(), player->GetInstanceId()))
-            {
-                referenceGuid = player->GetGUID();
-                break;
-            }
-        if (!referenceGuid)
-            return;
-    }
-
-    LOG_INFO("module", "DungeonMaster: PopulateDungeon ENTRY — session {} map {} instId {} mobs {} bosses {}",
-        session->SessionId, session->MapId, map->GetInstanceId(),
-        session->TotalMobs, session->TotalBosses);
-
-    const DifficultyTier* diff  = sDMConfig->GetDifficulty(session->DifficultyId);
-    const Theme*          theme = sDMConfig->GetTheme(session->ThemeId);
-    if (!diff || !theme) return;
+    Theme const* theme = &session->SelectedTheme;
+    if (!theme)
+        return;
 
     ClearDungeonCreatures(map);
-    OpenAllDoors(map);
 
-    // Mark all boss encounters as DONE so scripts don't interfere
-    if (InstanceScript* script = map->GetInstanceScript())
+
+    session->SpawnPoints = GetSpawnPointsForMap(session->MapId);
+    for (auto& point : session->SpawnPoints)
+        point.IsBossPosition = false;
+
+    if (IsExpeditionInstance(session->InstanceId))
     {
-        uint32 bossesNeutralized = 0;
-        // Loop through boss indices.  GetBossState returns TO_BE_DECIDED (5)
-        // for indices past the end of the encounter list — use as sentinel.
-        for (uint32 i = 0; i < 25; ++i)
-        {
-            EncounterState state = script->GetBossState(i);
-            if (state == TO_BE_DECIDED)
-                break;   // Past the last boss — stop
-
-            if (state != DONE)
-            {
-                script->SetBossState(i, DONE);
-                ++bossesNeutralized;
-            }
-        }
-        if (bossesNeutralized > 0)
-            LOG_INFO("module", "DungeonMaster: Neutralized {} InstanceScript boss encounter(s) in map {}",
-                bossesNeutralized, map->GetId());
-    }
-
-    // Purge lingering debuffs from despawned creatures
-    for (const auto& pd : session->Players)
-    {
-        Player* p = ObjectAccessor::FindPlayer(pd.PlayerGuid);
-        if (!p || !p->IsInWorld()) continue;
-
-        std::vector<uint32> toRemove;
-        for (auto const& pair : p->GetAppliedAuras())
-        {
-            if (Aura* aura = pair.second->GetBase())
-            {
-                // Caster is gone (despawned) and it wasn't self-cast — lingering debuff
-                if (!aura->GetCaster() && aura->GetCasterGUID() != p->GetGUID())
-                    toRemove.push_back(aura->GetId());
-            }
-        }
-        for (uint32 spellId : toRemove)
-            p->RemoveAura(spellId);
-
-        if (!toRemove.empty())
-            LOG_DEBUG("module", "DungeonMaster: Purged {} lingering debuff(s) from {}",
-                toRemove.size(), p->GetName());
-    }
-
-    session->SpawnPoints = GetSpawnPointsForMap(session->MapId, session->ExpeditionRun ? 32 : 0);
-    if (session->SpawnPoints.empty())
-    {
-        LOG_ERROR("module", "DungeonMaster: No spawn points for map {}", session->MapId);
-        if (session->ExpeditionRun)
+        if (session->Encounters.empty())
         {
             session->State = SessionState::Failed;
-            session->EndTime = GameTime::GetGameTime().count();
-        }
-        return;
-    }
-
-    if (session->ExpeditionRun)
-    {
-        {
-            std::vector<SpawnPoint> reachable;
-            for (auto point : session->SpawnPoints)
-            {
-                map->LoadGrid(point.Pos.GetPositionX(), point.Pos.GetPositionY());
-                Player* reference = ObjectAccessor::FindPlayer(referenceGuid);
-                if (!reference || !reference->IsInWorld() || !Expedition::SameInstance(
-                    session->MapId, session->InstanceId, reference->GetMapId(), reference->GetInstanceId()))
-                    return;
-
-                PathGenerator path(reference);
-                path.SetUseStraightPath(true);
-                float floor = map->GetHeight(point.Pos);
-                if (!std::isfinite(floor) || std::abs(floor - point.Pos.GetPositionZ()) > 3.0f)
-                    continue;
-
-                if (!path.CalculatePath(session->EntrancePos.GetPositionX(), session->EntrancePos.GetPositionY(),
-                    session->EntrancePos.GetPositionZ(), point.Pos.GetPositionX(), point.Pos.GetPositionY(),
-                    point.Pos.GetPositionZ(), false) || !(path.GetPathType() & PATHFIND_NORMAL)
-                    || (path.GetPathType() & (PATHFIND_NOPATH | PATHFIND_INCOMPLETE | PATHFIND_SHORTCUT)))
-                    continue;
-
-                float distance = 0;
-                auto const& points = path.GetPath();
-                for (size_t i = 1; i < points.size(); ++i)
-                    distance += (points[i] - points[i-1]).length();
-
-                point.DistanceFromEntrance = distance;
-                reachable.push_back(point);
-            }
-            LOG_INFO("module", "DungeonMaster: Expedition {} reached {}/{} spawn points using participant {}",
-                session->SessionId, reachable.size(), session->SpawnPoints.size(), referenceGuid.ToString());
-            std::sort(reachable.begin(), reachable.end(), [](SpawnPoint const& a, SpawnPoint const& b)
-            {
-                return a.DistanceFromEntrance < b.DistanceFromEntrance;
-            });
-            // Reachability and route distance replace the legacy straight-line encounter order.
-            uint32 bossCount = session->RunProfile.RunMode == Expedition::Mode::Party ? 1
-                : session->RunProfile.RunMode == Expedition::Mode::Raid10 ? 2 : 3;
-            std::vector<Expedition::RoomSlot> rooms;
-            for (auto& point : reachable)
-            {
-                rooms.push_back({point.Pos.GetPositionX(), point.Pos.GetPositionY(), point.Pos.GetPositionZ(),
-                    point.DistanceFromEntrance, point.IsBossPosition});
-                point.IsBossPosition = false;
-            }
-            for (uint32 slot : Expedition::ChooseBossSlots(rooms, bossCount, 25.0f))
-                reachable[slot].IsBossPosition = true;
-
-            session->SpawnPoints = std::move(reachable);
-        }
-        if (session->SpawnPoints.empty())
-        {
-            session->State = SessionState::Failed;
-            session->EndTime = GameTime::GetGameTime().count();
             return;
         }
+        // Profile arenas include event-only bosses and future gate sections. A closed gate at
+        // preparation time is not evidence that the route beyond it should be deleted.
+        for (auto const& encounter : session->Encounters)
+        {
+            SpawnPoint point;
+            point.Pos.Relocate(encounter.X, encounter.Y, encounter.Z, encounter.O);
+            point.IsBossPosition = true;
+            point.EncounterId = encounter.EncounterId;
+            session->SpawnPoints.push_back(point);
+        }
+    }
+    else
+    {
+        uint32 count = std::min<uint32>(sDMConfig->GetBossCount(), session->SpawnPoints.size());
+        for (uint32 i = 0; i < count; ++i)
+            session->SpawnPoints[session->SpawnPoints.size() - i - 1].IsBossPosition = true;
     }
 
-    float hpMult  = CalculateHealthMultiplier(session);
-    float dmgMult = CalculateDamageMultiplier(session);
-
-    uint8 bandMin = session->LevelBandMin;
-    uint8 bandMax = session->LevelBandMax;
-    uint8 targetLevel = session->EffectiveLevel;
-
-
-    uint32 instanceId = map->GetInstanceId();
-    auto& guidList = _instanceCreatureGuids[instanceId];
-    guidList.clear();
-
-    LOG_INFO("module", "DungeonMaster: Populating session {} — theme '{}', band {}-{}, target lvl {}, HP x{:.2f}, DMG x{:.2f}",
-        session->SessionId, theme->Name, bandMin, bandMax, targetLevel, hpMult, dmgMult);
-
-    // Force-scale creature to target level
-    // Compute a boss-specific damage multiplier that only includes party scaling,
-    // NOT the difficulty tier's DamageMultiplier (to avoid double-stacking).
-    float bossOnlyDmgMult;
+    bool rareAvailable = session->ContentRandom.Next(100) < session->Rules.RareChance;
+    bool rarePlanned = false;
+    auto plan = [&](SpawnPoint const& point, bool boss, uint32 encounter)
     {
-        uint32 n = session->Players.size();
-        if (n <= 1) bossOnlyDmgMult = sDMConfig->GetSoloMultiplier();
-        else        bossOnlyDmgMult = 1.0f + (n - 1) * sDMConfig->GetPerPlayerDamageMult();
-        if (session->RoguelikeRunId != 0)
-            bossOnlyDmgMult *= sRoguelikeMgr->GetTierDamageMultiplier(session->RoguelikeRunId);
-    }
-
-    auto applyLevelAndStats = [&](Creature*& c, float extraHpMult, float extraDmgMult, bool isBoss) -> bool
-    {
-        ObjectGuid actorGuid = c->GetGUID();
-        c->RemoveAllAuras();
-        c = map->GetCreature(actorGuid);
-        if (!c)
+        Expedition::RandomStream bossRandom(session->Seed, 0x424f5353454e5452ULL ^ encounter);
+        uint32 entry = boss ? SelectDungeonBoss(theme, session, &bossRandom) : SelectCreatureForTheme(theme, false, session);
+        if (!entry)
+        {
+            Theme any;
+            any.CreatureTypes.push_back(uint32(-1));
+            entry = boss ? SelectDungeonBoss(&any, session, &bossRandom) : SelectCreatureForTheme(&any, false, session);
+        }
+        if (!entry || !HasUsableGeneratedModel(entry))
             return false;
 
-        c->ReplaceAllNpcFlags(UNIT_NPC_FLAG_NONE);
-        if (!ChooseGeneratedDisplay(c, *session))
+        SpawnedCreature actor;
+        actor.Entry = entry;
+        actor.EncounterId = encounter;
+        actor.IsBoss = boss;
+        actor.IsElite = boss || session->ContentRandom.Next(100) < session->Rules.EliteChance;
+        actor.IsRare = !boss && rareAvailable && !rarePlanned
+            && session->SpawnedCreatures.size() >= session->SpawnPoints.size() / 2;
+        rarePlanned = rarePlanned || actor.IsRare;
+        actor.Life = Expedition::ActorLife::Planned;
+        actor.SpawnPosition = point.Pos;
+        actor.Level = session->EffectiveLevel;
+        actor.Identity = {session->RunId, session->MapId, session->InstanceId,
+            uint32(session->SpawnedCreatures.size() + 1), encounter,
+            boss ? Expedition::ActorRole::Boss : actor.IsRare ? Expedition::ActorRole::Rare : Expedition::ActorRole::Trash};
+        float hp = boss ? session->Rules.BossHealthMultiplier
+            : actor.IsRare ? session->Rules.RareHealthMultiplier : actor.IsElite ? session->Rules.EliteHealthMultiplier : 1;
+        float damage = boss ? session->Rules.BossDamageMultiplier
+            : actor.IsRare ? session->Rules.RareDamageMultiplier : actor.IsElite ? session->Rules.EliteDamageMultiplier : 1;
+        if (session->RoguelikeRunId)
         {
-            c->DespawnOrUnsummon();
-            return false;
+            float hpAffix = 1, damageAffix = 1, eliteAffix = 1;
+            sRoguelikeMgr->GetAffixMultipliers(session->RoguelikeRunId, boss, actor.IsElite,
+                hpAffix, damageAffix, eliteAffix);
+            hp *= hpAffix;
+            damage *= damageAffix;
         }
-        c = map->GetCreature(actorGuid);
-        if (!c)
-            return false;
-
-        if (!FitGeneratedCreature(c, isBoss))
-        {
-            c->DespawnOrUnsummon();
-            return false;
-        }
-
-        c->SetLevel(targetLevel);
-
-        // Keep the source classification for the client frame. Generated statistics
-        // and the room fit are independent of whether the source is elite or a raid boss.
-        uint8 unitClass = c->GetCreatureTemplate()->unit_class;
-        const ClassLevelStatEntry* baseStats = GetBaseStatsForLevel(unitClass, targetLevel);
-
-
-        float finalHP;
-        if (baseStats)
-            finalHP = static_cast<float>(baseStats->BaseHP) * hpMult * extraHpMult;
-        else
-            finalHP = c->GetMaxHealth() * hpMult * extraHpMult;
-
-        uint32 hp = std::max(1u, static_cast<uint32>(finalHP));
-        c->SetMaxHealth(hp);
-        c->SetHealth(hp);
-
-        // For bosses, use party-only scaling (bossOnlyDmgMult) instead of the full
-        // tier+party dmgMult to prevent double-stacking tier DamageMultiplier with BossDamageMult
-        float effectiveDmgMult = isBoss && !session->ExpeditionRun ? bossOnlyDmgMult : dmgMult;
-
-        if (baseStats)
-        {
-            float dmgBase  = baseStats->BaseDamage;
-            float apBonus  = static_cast<float>(baseStats->AttackPower) / 14.0f;
-            // SetGeneratedWeaponDamage uses a fixed two-second attack interval;
-            // a cosmetic source template must not change the selected damage budget.
-            float atkTime = 2.0f;
-
-            float minDmg = (dmgBase + apBonus) * atkTime * effectiveDmgMult * extraDmgMult;
-            float maxDmg = ((dmgBase * 1.15f) + apBonus) * atkTime * effectiveDmgMult * extraDmgMult;
-
-            minDmg = std::max(1.0f, minDmg);
-            maxDmg = std::max(minDmg, maxDmg);
-
-            SetGeneratedWeaponDamage(c, minDmg, maxDmg);
-        }
-
-        // --- Armor (from classlevelstats for the TARGET level) ---
-        if (baseStats && baseStats->BaseArmor > 0)
-            c->SetArmor(baseStats->BaseArmor);
-
-        // --- Roguelike: additional armor scaling from tier progression ---
-        if (session->RoguelikeRunId != 0)
-        {
-            float armorMult = sRoguelikeMgr->GetTierArmorMultiplier(session->RoguelikeRunId);
-            if (armorMult > 1.0f)
-                c->SetArmor(static_cast<uint32>(c->GetArmor() * armorMult));
-        }
-
-        // --- Clear ALL spell resistances (original template values are for original level) ---
-        for (uint8 school = SPELL_SCHOOL_HOLY; school < MAX_SPELL_SCHOOL; ++school)
-            c->SetResistance(SpellSchools(school), 0);
-
-        // --- Clear mechanic immunities ---
-        for (uint32 mech = 1; mech < MAX_MECHANIC; ++mech)
-            c->ApplySpellImmune(0, IMMUNITY_MECHANIC, mech, false);
-
-        // --- Clear spell immunities that might come from the template ---
-        c->ApplySpellImmune(0, IMMUNITY_SCHOOL, SPELL_SCHOOL_MASK_ALL, false);
-
-        if (isBoss && session->ExpeditionRun)
-        {
-            c->ApplySpellImmune(0, IMMUNITY_EFFECT, SPELL_EFFECT_KNOCK_BACK, true);
-            c->ApplySpellImmune(0, IMMUNITY_EFFECT, SPELL_EFFECT_KNOCK_BACK_DEST, true);
-            c->ApplySpellImmune(0, IMMUNITY_STATE, SPELL_AURA_MOD_CHARM, true);
-            c->ApplySpellImmune(0, IMMUNITY_STATE, SPELL_AURA_MOD_POSSESS, true);
-            c->ApplySpellImmune(0, IMMUNITY_STATE, SPELL_AURA_MOD_POSSESS_PET, true);
-        }
-
-        // --- Movement ---
-        if (isBoss)
-        {
-            // Bosses stay at their spawn point until engaged.
-            c->SetWanderDistance(0.0f);
-            c->SetDefaultMovementType(IDLE_MOTION_TYPE);
-        }
-        else
-        {
-            // Trash mobs patrol a 5 yd radius around their spawn point
-            c->SetWanderDistance(0.0f);
-            c->SetDefaultMovementType(IDLE_MOTION_TYPE);
-            c->GetMotionMaster()->MoveIdle();
-        }
-
-        // --- Install custom AI ---
-        // All spawned creatures (trash and bosses alike) use DungeonMasterCreatureAI,
-        // which handles aggro scanning, patrol movement, and death hooks.
-        // Expedition bosses receive a generated spell profile; legacy trash keeps the common aggro AI.
-        c->AIM_Initialize(isBoss && session->ExpeditionRun
-            ? CreateGeneratedBossAI(c, *session) : new DungeonMasterCreatureAI(c));
-
-        // Force visibility refresh or client won't see the creature
-        c->UpdateObjectVisibility(true);
-
-        // Track this GUID for future cleanup
-        guidList.push_back(c->GetGUID());
-
-        // Remember the assigned level so it can be re-asserted if anything
-        // reverts it.
-        RegisterOwnedCreature(c->GetGUID(), targetLevel, hp, instanceId);
-        return true;
-    };
-
-    if (session->SpawnPoints.size() > 5 && sDMConfig->GetRareSpawnChance() > 0)
-        session->SpawnPoints[session->SpawnPoints.size() / 2].IsUsed = true;
-
-    // Spawn trash mobs
-    uint32 spawnedMobs = 0;
-    for (auto& sp : session->SpawnPoints)
-    {
-        if (sp.IsBossPosition || sp.IsUsed) continue;
-        if (session->ExpeditionRun && spawnedMobs >= GetExpeditionSettings().MaximumMobs)
-            break;
-
-        uint32 entry = SelectCreatureForTheme(theme, false, session);
-        if (!entry) continue;
-
-        Creature* c = map->SummonCreature(entry, sp.Pos);
-        if (!c) continue;
-
-        c->SetFaction(14);               // hostile to all
-        c->SetReactState(REACT_AGGRESSIVE);
-        float baseScale = c->GetObjectScale();
-        float typeScale = sDMConfig->GetVisualScaleForCreatureType(c->GetCreatureTemplate()->type);
-        c->SetObjectScale(baseScale * typeScale);
-        c->SetCorpseDelay(300);          // 5 min corpse before despawn
-        c->RemoveFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NON_ATTACKABLE | UNIT_FLAG_IMMUNE_TO_PC
-                                        | UNIT_FLAG_IMMUNE_TO_NPC | UNIT_FLAG_PACIFIED
-                                        | UNIT_FLAG_STUNNED | UNIT_FLAG_FLEEING
-                                        | UNIT_FLAG_NOT_SELECTABLE);
-        c->SetUInt32Value(UNIT_FIELD_FLAGS_2, 0);
-        c->SetImmuneToPC(false);
-        c->SetImmuneToNPC(false);
-        c->setActive(true);             // Keep creature in grid update cycle for aggro detection
-
-        bool isElite = (DrawContent<uint32>(session, 1, 100) <= sDMConfig->GetEliteChance());
-
-        // Roguelike affix multipliers for trash
-        float affixHpMult = 1.0f, affixDmgMult = 1.0f, affixEliteMult = 1.0f;
-        if (session->RoguelikeRunId != 0)
-        {
-            sRoguelikeMgr->GetAffixMultipliers(session->RoguelikeRunId,
-                false, isElite, affixHpMult, affixDmgMult, affixEliteMult);
-            // Savage affix: boosted elite chance
-            if (affixEliteMult > 1.0f && !isElite)
-            {
-                uint32 boostedChance = static_cast<uint32>(sDMConfig->GetEliteChance() * affixEliteMult);
-                isElite = (DrawContent<uint32>(session, 1, 100) <= boostedChance);
-            }
-        }
-
-        float eliteHpMult  = isElite ? sDMConfig->GetEliteHealthMult() : 1.0f;
-        float eliteDmgMult = isElite ? 1.5f : 1.0f;
-
-        if (!applyLevelAndStats(c, eliteHpMult * affixHpMult, eliteDmgMult * affixDmgMult, false))
-            continue;
-
-        sp.IsUsed = true;
-
-        SpawnedCreature sc;
-        sc.Guid = c->GetGUID(); sc.Entry = entry;
-        sc.IsElite = isElite; sc.IsBoss = false;
-        session->SpawnedCreatures.push_back(sc);
-        if (uint32 recentLimit = sDMConfig->GetRecentCreatureEntries(); recentLimit > 0)
+        auto prototype = sObjectMgr->GetCreatureTemplate(entry);
+        auto stats = GetBaseStatsForLevel(prototype->unit_class, actor.Level);
+        float baseHP = stats ? float(stats->BaseHP) : 100.0f * actor.Level;
+        float budget = baseHP * CalculateHealthMultiplier(session) * hp;
+        actor.MaximumHealth = uint32(std::clamp<double>(budget, 1, UINT32_MAX));
+        float baseDamage = stats ? (stats->BaseDamage + float(stats->AttackPower) / 14) * 2 : float(actor.Level);
+        actor.DamageMinimum = std::max(1.0f, baseDamage * CalculateDamageMultiplier(session) * damage);
+        actor.DamageMaximum = actor.DamageMinimum * 1.15f;
+        actor.Armor = stats ? stats->BaseArmor : 0;
+        if (session->RoguelikeRunId)
+            actor.Armor = uint32(std::clamp<double>(actor.Armor
+                * sRoguelikeMgr->GetTierArmorMultiplier(session->RoguelikeRunId), 0, UINT32_MAX));
+        session->SpawnedCreatures.push_back(actor);
+        if (!boss && session->Rules.RecentEntryLimit)
         {
             session->RecentCreatureEntries.push_back(entry);
-            if (session->RecentCreatureEntries.size() > recentLimit)
+            if (session->RecentCreatureEntries.size() > session->Rules.RecentEntryLimit)
                 session->RecentCreatureEntries.erase(session->RecentCreatureEntries.begin());
         }
+        if (boss)
+            ++session->TotalBosses;
+        else
+            ++session->TotalMobs;
 
-        ++spawnedMobs;
-    }
-    session->TotalMobs = spawnedMobs;
-
-    if (session->SpawnPoints.size() > 5 && sDMConfig->GetRareSpawnChance() > 0)
-        session->SpawnPoints[session->SpawnPoints.size() / 2].IsUsed = false;
-
-    // --- Rare spawn (configurable chance, max 1 per run) ---
-    if (sDMConfig->GetRareSpawnChance() > 0 &&
-        DrawContent<uint32>(session, 1, 100) <= sDMConfig->GetRareSpawnChance())
+        return true;
+    };
+    uint32 encounter = 0;
+    for (auto const& point : session->SpawnPoints)
     {
-        // Pick non-boss spawn points for rare placement (prefer middle of dungeon)
-        std::vector<size_t> validRarePoints;
-        for (size_t i = 0; i < session->SpawnPoints.size(); ++i)
-            if (!session->SpawnPoints[i].IsBossPosition && !session->SpawnPoints[i].IsUsed)
-                validRarePoints.push_back(i);
-
-        if (!validRarePoints.empty())
+        if (!point.IsBossPosition && session->ExpeditionRun)
         {
-            size_t startIdx = validRarePoints.size() / 3;
-            size_t endIdx   = std::max(startIdx, validRarePoints.size() * 2 / 3);
-            if (endIdx >= validRarePoints.size()) endIdx = validRarePoints.size() - 1;
-            size_t pickIdx  = validRarePoints[DrawContent<size_t>(session, startIdx, endIdx)];
-            SpawnPoint& rareSP = session->SpawnPoints[pickIdx];
-
-            uint32 rareEntry = SelectCreatureForTheme(theme, true);
-            if (rareEntry)
+            auto profile = Expedition::FindMapProfile(session->MapId);
+            float ownDistance = std::numeric_limits<float>::max(), otherDistance = ownDistance;
+            if (profile && profile->Layouts.size() > 1)
             {
-                Creature* r = map->SummonCreature(rareEntry, rareSP.Pos);
-                if (r)
-                {
-                    r->SetFaction(14);
-                    r->SetReactState(REACT_AGGRESSIVE);
-                    r->SetCorpseDelay(300);
-                    r->RemoveFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NON_ATTACKABLE | UNIT_FLAG_IMMUNE_TO_PC
-                                                    | UNIT_FLAG_IMMUNE_TO_NPC | UNIT_FLAG_PACIFIED
-                                                    | UNIT_FLAG_STUNNED | UNIT_FLAG_FLEEING
-                                                    | UNIT_FLAG_NOT_SELECTABLE);
-                    r->SetUInt32Value(UNIT_FIELD_FLAGS_2, 0);
-                    r->SetImmuneToPC(false);
-                    r->SetImmuneToNPC(false);
-                    r->setActive(true);
-
-                    // As above: byte 2 is gender, not rank, and 4 is not a valid
-                    // gender value. Rares come from the same `rank IN (1,2)` pool,
-                    // so they already carry an elite frame; size is the extra tell.
-                    // Shared room-fit sizing also applies to rare actors.
-
-                    float rareHpMult  = sDMConfig->GetRareHealthMult();
-                    float rareDmgMult = sDMConfig->GetRareDamageMult();
-
-                    // Apply roguelike affix multipliers to rares
-                    float affixHpM = 1.0f, affixDmgM = 1.0f, affixEliteM = 1.0f;
-                    if (session->RoguelikeRunId != 0)
-                        sRoguelikeMgr->GetAffixMultipliers(session->RoguelikeRunId,
-                            false, true, affixHpM, affixDmgM, affixEliteM);
-
-                    if (applyLevelAndStats(r, rareHpMult * affixHpM, rareDmgMult * affixDmgM, false))
+                for (auto const& layout : profile->Layouts)
+                    for (auto const& anchor : layout.Encounters)
                     {
-                        rareSP.IsUsed = true;
-
-                        // Install custom AI (rare is treated as enhanced trash, not a scripted boss)
-                        r->AIM_Initialize(new DungeonMasterCreatureAI(r));
-
-                        SpawnedCreature sc;
-                        sc.Guid = r->GetGUID(); sc.Entry = rareEntry;
-                        sc.IsElite = true; sc.IsBoss = false; sc.IsRare = true;
-                        session->SpawnedCreatures.push_back(sc);
-
-                        for (auto const& pd : session->Players)
-                            if (Player* p = ObjectAccessor::FindPlayer(pd.PlayerGuid))
-                                if (p->GetSession())
-                                    ChatHandler(p->GetSession()).SendSysMessage(
-                                        "|cFFFFD700[Dungeon Master]|r A |cFFFF8800rare enemy|r lurks in this dungeon!");
-
-                        LOG_INFO("module", "DungeonMaster: Rare creature spawned — entry {} at ({:.1f}, {:.1f}, {:.1f})",
-                            rareEntry, rareSP.Pos.GetPositionX(), rareSP.Pos.GetPositionY(), rareSP.Pos.GetPositionZ());
+                        float distance = point.Pos.GetExactDist(Position(anchor.X, anchor.Y, anchor.Z, anchor.O));
+                        if (layout.Id == session->LayoutId)
+                            ownDistance = std::min(ownDistance, distance);
+                        else
+                            otherDistance = std::min(otherDistance, distance);
                     }
-                }
+                if (ownDistance > otherDistance)
+                    continue;
+            }
+        }
+        if (!point.IsBossPosition && session->ExpeditionRun
+            && std::any_of(session->Encounters.begin(), session->Encounters.end(), [&](auto const& arena)
+                { return point.Pos.GetExactDist(Position(arena.X, arena.Y, arena.Z, arena.O)) < 8; }))
+            continue;
+
+        if (session->SpawnedCreatures.size() >= 6000)
+        {
+            session->State = SessionState::Failed;
+            break;
+        }
+        if (!point.IsBossPosition && !session->ExpeditionRun)
+        {
+            float density = session->Rules.LegacyMobDensity;
+            if (density < 1 && session->ContentRandom.Next(10000) >= uint32(density * 10000))
+                continue;
+        }
+        if (!plan(point, point.IsBossPosition, point.IsBossPosition
+            ? IsExpeditionInstance(session->InstanceId) ? point.EncounterId : ++encounter : 0) && point.IsBossPosition)
+        {
+            session->State = SessionState::Failed;
+            break;
+        }
+        if (!point.IsBossPosition && !session->ExpeditionRun)
+        {
+            float density = session->Rules.LegacyMobDensity;
+            uint32 additional = density > 1 ? uint32(density) - 1 : 0;
+            if (density > 1 && session->ContentRandom.Next(10000) < uint32((density - std::floor(density)) * 10000))
+                ++additional;
+
+            for (uint32 copy = 0; copy < additional && session->SpawnedCreatures.size() < 6000; ++copy)
+            {
+                SpawnPoint extra = point;
+                extra.Pos.m_positionX += std::cos(float(copy) * float(M_PI) / 2) * 1.5f;
+                extra.Pos.m_positionY += std::sin(float(copy) * float(M_PI) / 2) * 1.5f;
+                plan(extra, false, 0);
             }
         }
     }
+    if (!session->TotalBosses)
+        session->State = SessionState::Failed;
 
-    // Spawn bosses (real dungeon bosses)
-    uint32 bossesSpawned = 0;
-    for (auto& sp : session->SpawnPoints)
-    {
-        uint32 bossLimit = session->ExpeditionRun
-            ? (session->RunProfile.RunMode == Expedition::Mode::Party ? 1u
-                : session->RunProfile.RunMode == Expedition::Mode::Raid10 ? 2u : 3u)
-            : sDMConfig->GetBossCount();
-        if (!sp.IsBossPosition || bossesSpawned >= bossLimit)
-            continue;
+    if (sDMConfig->IsDebugEnabled())
+        LOG_INFO("module", "DungeonMaster diagnostic: run={} seed={} layout={} planned={} bosses={} activeBudget={}",
+            session->RunId, session->Seed, session->LayoutId, session->SpawnedCreatures.size(),
+            session->TotalBosses, session->Rules.MaximumMobs);
 
-        Theme fallback;
-        fallback.CreatureTypes.push_back(uint32(-1));
-        for (uint32 attempt = 0; attempt < 8; ++attempt)
-        {
-            uint32 entry = SelectDungeonBoss(attempt < 4 ? theme : &fallback, session);
-            if (!entry) { LOG_WARN("module", "DungeonMaster: No boss candidate."); continue; }
-
-            Creature* b = map->SummonCreature(entry, sp.Pos);
-            if (!b) continue;
-
-            b->SetFaction(14);
-            b->SetReactState(REACT_AGGRESSIVE);
-            b->SetCorpseDelay(600);          // 10 min corpse for bosses
-            b->RemoveFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NON_ATTACKABLE | UNIT_FLAG_IMMUNE_TO_PC
-                                            | UNIT_FLAG_IMMUNE_TO_NPC | UNIT_FLAG_PACIFIED
-                                            | UNIT_FLAG_STUNNED | UNIT_FLAG_FLEEING
-                                            | UNIT_FLAG_NOT_SELECTABLE);
-            b->SetUInt32Value(UNIT_FIELD_FLAGS_2, 0);
-            b->SetImmuneToPC(false);
-            b->SetImmuneToNPC(false);
-            b->setActive(true);             // Keep creature in grid update cycle for aggro detection
-
-            // Roguelike affix multipliers for bosses
-            float bossAffixHpMult = 1.0f, bossAffixDmgMult = 1.0f, _unused = 1.0f;
-            if (session->RoguelikeRunId != 0)
-                sRoguelikeMgr->GetAffixMultipliers(session->RoguelikeRunId,
-                    true, true, bossAffixHpMult, bossAffixDmgMult, _unused);
-
-            if (!applyLevelAndStats(b,
-                sDMConfig->GetBossHealthMult() * bossAffixHpMult,
-                sDMConfig->GetBossDamageMult() * bossAffixDmgMult, true))
-                continue;
-
-            sp.IsUsed = true;
-
-            SpawnedCreature sc;
-            sc.Guid = b->GetGUID(); sc.Entry = entry;
-            sc.IsElite = true; sc.IsBoss = true;
-            session->SpawnedCreatures.push_back(sc);
-            ++bossesSpawned;
-
-            LOG_INFO("module", "DungeonMaster: Boss spawned — entry {}, name '{}', "
-                "Expedition AI: {}, ReactState: {}, Level: {}",
-                b->GetEntry(), b->GetName(), session->ExpeditionRun,
-                static_cast<int>(b->GetReactState()),
-                b->GetLevel());
-            break;
-        }
-    }
+    JournalRun(*session);
+    if (session->PreflightComplete)
+        ActivatePlannedActors(*session, map);
     if (session->ExpeditionRun)
         if (Creature* guide = map->SummonCreature(sDMConfig->GetNpcEntry(), session->EntrancePos))
         {
             guide->SetFaction(35);
             guide->SetReactState(REACT_PASSIVE);
-            guidList.push_back(guide->GetGUID());
+            _instanceCreatureGuids[session->InstanceId].push_back(guide->GetGUID());
         }
+}
 
-    session->TotalBosses = bossesSpawned;
-    if (session->ExpeditionRun && !bossesSpawned)
+bool DungeonMasterMgr::SpawnPlannedActor(Session& session, SpawnedCreature& actor, InstanceMap* map)
+{
+    if (!Expedition::Owns(actor.Identity, session.RunId, map->GetId(), map->GetInstanceId())
+        || actor.Life == Expedition::ActorLife::DeadConfirmed || actor.Life == Expedition::ActorLife::Cleanup)
+        return false;
+
+    map->LoadGrid(actor.SpawnPosition.GetPositionX(), actor.SpawnPosition.GetPositionY());
+    Creature* creature = map->SummonCreature(actor.Entry, actor.SpawnPosition);
+    if (!creature)
+        return false;
+
+    if (!HasUsableGeneratedModel(creature->GetCreatureTemplate()->Entry))
     {
-        session->State = SessionState::Failed;
-        session->EndTime = GameTime::GetGameTime().count();
-        LOG_ERROR("module", "DungeonMaster: No room-safe boss could be spawned for expedition {}", session->SessionId);
+        creature->DespawnOrUnsummon();
+        return false;
     }
+    ObjectGuid guid = creature->GetGUID();
+    actor.Guid = guid;
+    NormalizeGeneratedCombatActor(creature);
+    creature->RemoveAllAuras();
+    creature = map->GetCreature(guid);
+    if (!creature)
+        return false;
 
-    LOG_INFO("module", "DungeonMaster: Session {} — {} mobs, {} bosses spawned.",
-        session->SessionId, session->TotalMobs, session->TotalBosses);
-
-    // --- Reset encounter states to NOT_STARTED so boss AIs can engage properly ---
-    // We set all encounters to DONE earlier (line ~1049) to clear original dungeon
-    // bosses. Now that our custom bosses are spawned, reset encounters so their
-    // ScriptName AIs do not think the encounter is already defeated.
-    if (InstanceScript* script = map->GetInstanceScript())
+    bool fitted = actor.GeometryPrepared && actor.PreparedVisual.DisplayId;
+    if (fitted)
     {
-        uint32 encountersReset = 0;
-        for (uint32 i = 0; i < 25; ++i)
+        RegisterOwnedCreature(guid, actor.Level, actor.MaximumHealth, session.InstanceId);
+        SetOwnedVisual(guid, session.InstanceId, actor.PreparedVisual);
+        creature->SetNativeDisplayId(actor.PreparedVisual.DisplayId);
+        creature->SetDisplayId(actor.PreparedVisual.DisplayId);
+        creature->SetObjectScale(actor.PreparedVisual.MaximumScale);
+        creature->SetFloatValue(UNIT_FIELD_COMBATREACH, actor.PreparedVisual.MaximumReach);
+    }
+    for (uint32 attempt = 0; attempt < 8 && !fitted; ++attempt)
+    {
+        if (attempt >= 4)
         {
-            EncounterState state = script->GetBossState(i);
-            if (state == TO_BE_DECIDED)
-                break;
-            if (state == DONE)
+            Position alternative = actor.SpawnPosition;
+            float angle = float(attempt - 4) * float(M_PI) / 2;
+            alternative.m_positionX += std::cos(angle) * 2;
+            alternative.m_positionY += std::sin(angle) * 2;
+            float floor = map->GetHeight(alternative);
+            if (!std::isfinite(floor) || std::abs(floor - alternative.GetPositionZ()) > 2)
+                continue;
+
+            alternative.m_positionZ = floor;
+            creature->NearTeleportTo(alternative.GetPositionX(), alternative.GetPositionY(),
+                alternative.GetPositionZ(), alternative.GetOrientation());
+            creature = map->GetCreature(guid);
+            if (!creature)
+                return false;
+        }
+        // Try deterministic alternate models before reducing a large creature to an unusable silhouette.
+        uint64 visualSeed = actor.IsBoss ? (uint64(actor.EncounterId) << 32) ^ 0x424f535356495355ULL
+            : uint64(actor.Identity.Actor) << 32;
+        fitted = ChooseGeneratedDisplay(creature, session, visualSeed ^ attempt)
+            && FitGeneratedCreature(creature, actor.IsBoss);
+    }
+    if (!fitted)
+    {
+        creature->DespawnOrUnsummon();
+        actor.Guid.Clear();
+        return false;
+    }
+    actor.SpawnPosition = creature->GetPosition();
+    actor.GeometryPrepared = GetOwnedVisual(guid, session.InstanceId, actor.PreparedVisual);
+    if (!actor.GeometryPrepared)
+    {
+        creature->DespawnOrUnsummon();
+        return false;
+    }
+    creature->SetHomePosition(actor.SpawnPosition);
+    creature->SetLevel(actor.Level);
+    SetGeneratedVitalStats(creature, actor.MaximumHealth, actor.Armor);
+    SetGeneratedWeaponDamage(creature, actor.DamageMinimum, actor.DamageMaximum);
+    for (uint8 school = SPELL_SCHOOL_HOLY; school < MAX_SPELL_SCHOOL; ++school)
+        creature->SetResistance(SpellSchools(school), 0);
+
+    for (uint32 mechanic = 1; mechanic < MAX_MECHANIC; ++mechanic)
+        creature->ApplySpellImmune(0, IMMUNITY_MECHANIC, mechanic, false);
+
+    if (actor.IsBoss)
+    {
+        creature->ApplySpellImmune(0, IMMUNITY_EFFECT, SPELL_EFFECT_KNOCK_BACK, true);
+        creature->ApplySpellImmune(0, IMMUNITY_EFFECT, SPELL_EFFECT_KNOCK_BACK_DEST, true);
+        creature->ApplySpellImmune(0, IMMUNITY_STATE, SPELL_AURA_MOD_CHARM, true);
+        creature->ApplySpellImmune(0, IMMUNITY_STATE, SPELL_AURA_MOD_POSSESS, true);
+    }
+    creature->SetWanderDistance(0);
+    creature->SetDefaultMovementType(IDLE_MOTION_TYPE);
+    creature->SetCorpseDelay(600);
+    if (actor.IsBoss && !ValidateGeneratedEncounterPlan(creature, session))
+    {
+        ForgetOwnedCreature(guid, session.InstanceId);
+        creature->DespawnOrUnsummon();
+        return false;
+    }
+    RegisterOwnedCreature(guid, actor.Level, actor.MaximumHealth, session.InstanceId);
+    actor.Life = Expedition::ActorLife::Alive;
+    _instanceCreatureGuids[session.InstanceId].push_back(guid);
+    creature->AIM_Initialize(actor.IsBoss && IsExpeditionInstance(session.InstanceId)
+        ? CreateGeneratedBossAI(creature, session) : new DungeonMasterCreatureAI(creature));
+    creature = map->GetCreature(guid);
+    if (!creature)
+    {
+        actor.Life = Expedition::ActorLife::Unloaded;
+        return false;
+    }
+    JournalActorPlan(session, actor, Acore::StringFormat("position={}:{}:{};display={};scale={};reach={};leash={};{}",
+        actor.SpawnPosition.GetPositionX(), actor.SpawnPosition.GetPositionY(), actor.SpawnPosition.GetPositionZ(),
+        creature->GetDisplayId(), creature->GetObjectScale(), creature->GetCombatReach(), actor.PreparedVisual.MovementRadius,
+        actor.IsBoss ? DescribePhasedEncounter(creature) : "generated trash"));
+    creature->setActive(true);
+    creature->UpdateObjectVisibility(true);
+    return true;
+}
+
+void DungeonMasterMgr::ActivatePlannedActors(Session& session, InstanceMap* map)
+{
+    uint32 active = 0;
+    for (auto& actor : session.SpawnedCreatures)
+        if (Creature* creature = actor.Guid ? map->GetCreature(actor.Guid) : nullptr; creature && creature->IsAlive())
+        {
+            bool near = false;
+            for (auto const& participant : session.Players)
+                if (Player* player = ObjectAccessor::FindPlayer(participant.PlayerGuid); player
+                    && Expedition::SameInstance(session.MapId, session.InstanceId, player->GetMapId(), player->GetInstanceId())
+                    && player->GetDistance(creature) < 200)
+                    near = true;
+
+            if (!near && !creature->IsInCombat() && creature->GetHealth() == creature->GetMaxHealth())
             {
-                script->SetBossState(i, NOT_STARTED);
-                ++encountersReset;
+                actor.Life = Expedition::ActorLife::Unloaded;
+                ForgetOwnedCreature(actor.Guid, session.InstanceId);
+                creature->AI()->Reset();
+                creature = map->GetCreature(actor.Guid);
+                if (creature)
+                    creature->DespawnOrUnsummon();
+
+                actor.Guid.Clear();
             }
+            else
+                ++active;
         }
-        if (encountersReset > 0)
-            LOG_INFO("module", "DungeonMaster: Reset {} encounter(s) to NOT_STARTED for boss AI activation.",
-                encountersReset);
-    }
 
-    // --- Spawn roguelike vendor NPC at entrance ---
-    if (session->RoguelikeRunId != 0 && sDMConfig->IsRoguelikeVendorEnabled())
+    for (auto& actor : session.SpawnedCreatures)
     {
-        static constexpr uint32 DM_VENDOR_NPC_ENTRY = 500001;
+        if (active >= session.Rules.MaximumMobs)
+            break;
 
-        // Small offset from entrance so vendor doesn't overlap player spawn point
-        float vendorX = session->EntrancePos.GetPositionX() + 3.0f;
-        float vendorY = session->EntrancePos.GetPositionY() + 2.0f;
-        float vendorZ = session->EntrancePos.GetPositionZ();
-        float vendorO = session->EntrancePos.GetOrientation();
+        if (actor.Life != Expedition::ActorLife::Planned && actor.Life != Expedition::ActorLife::Unloaded)
+            continue;
 
-        Creature* vendor = map->SummonCreature(DM_VENDOR_NPC_ENTRY,
-            { vendorX, vendorY, vendorZ, vendorO });
-        if (vendor)
+        if (GameTime::GetGameTime().count() < actor.NextActivationAttempt)
+            continue;
+
+        bool nearby = false;
+        for (auto const& participant : session.Players)
+            if (Player* player = ObjectAccessor::FindPlayer(participant.PlayerGuid); player && participant.ReturnAllowed
+                && Expedition::SameInstance(session.MapId, session.InstanceId, player->GetMapId(), player->GetInstanceId())
+                && player->GetPosition().GetExactDist(actor.SpawnPosition) < 120)
+                nearby = true;
+
+        if (!nearby)
+            continue;
+
+        if (actor.IsBoss && IsExpeditionInstance(session.InstanceId) && !CanActivateGeneratedEncounter(map, actor.EncounterId))
+            continue;
+
+        if (SpawnPlannedActor(session, actor, map))
+            ++active;
+        else if (actor.IsBoss)
         {
-            vendor->SetFaction(35);           // friendly to all
-            vendor->SetFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NON_ATTACKABLE);
-            vendor->SetImmuneToPC(true);
-            vendor->SetImmuneToNPC(true);
-            vendor->SetWanderDistance(0.0f);
-            vendor->SetDefaultMovementType(IDLE_MOTION_TYPE);
-            vendor->GetMotionMaster()->MoveIdle();
-            vendor->setActive(true);
-            vendor->UpdateObjectVisibility(true);
-
-            // Track for cleanup — ClearDungeonCreatures() will despawn it
-            guidList.push_back(vendor->GetGUID());
-
-            LOG_INFO("module", "DungeonMaster: Spawned roguelike vendor at ({:.1f}, {:.1f}, {:.1f}) for session {}",
-                vendorX, vendorY, vendorZ, session->SessionId);
+            // Never silently complete a shortened raid after failing a required arena.
+            session.State = SessionState::Failed;
+            session.EndTime = GameTime::GetGameTime().count();
+            LOG_ERROR("module", "DungeonMaster: run {} cannot activate required encounter {}", session.RunId,
+                actor.EncounterId);
+            return;
         }
         else
         {
-            LOG_WARN("module", "DungeonMaster: Failed to spawn roguelike vendor for session {}",
-                session->SessionId);
+            actor.NextActivationAttempt = GameTime::GetGameTime().count() + 15;
+            if (++actor.ActivationFailures >= 3)
+            {
+                actor.Life = Expedition::ActorLife::Despawned;
+                LOG_WARN("module", "DungeonMaster: run {} omitted non-rewarded unsafe trash actor {} entry {}",
+                    session.RunId, actor.Identity.Actor, actor.Entry);
+            }
         }
     }
 }
 
 // Select a creature matching the theme
-uint32 DungeonMasterMgr::SelectCreatureForTheme(const Theme* theme, bool isBoss, const Session* session)
+uint32 DungeonMasterMgr::SelectCreatureForTheme(Theme const* theme, bool isBoss, Session const* session,
+    Expedition::RandomStream* random)
 {
     if (!theme) return 0;
 
@@ -1759,7 +1669,7 @@ uint32 DungeonMasterMgr::SelectCreatureForTheme(const Theme* theme, bool isBoss,
     }
 
     // Avoid repeating recently selected trash entries when alternatives exist.
-    if (!isBoss && session && sDMConfig->GetRecentCreatureEntries() > 0
+    if (!isBoss && session && session->Rules.RecentEntryLimit > 0
         && !session->RecentCreatureEntries.empty())
     {
         std::vector<uint32> filtered;
@@ -1777,7 +1687,7 @@ uint32 DungeonMasterMgr::SelectCreatureForTheme(const Theme* theme, bool isBoss,
         LOG_DEBUG("module", "DungeonMaster: {} candidates for theme '{}' (boss={})",
             candidates.size(), theme->Name, isBoss);
         std::sort(candidates.begin(), candidates.end());
-        return candidates[session && session->ExpeditionRun
+        return candidates[random ? random->Next(uint32(candidates.size())) : session
             ? session->ContentRandom.Next(uint32(candidates.size())) : RandInt<size_t>(0, candidates.size() - 1)];
     }
 
@@ -1787,7 +1697,7 @@ uint32 DungeonMasterMgr::SelectCreatureForTheme(const Theme* theme, bool isBoss,
 }
 
 
-uint32 DungeonMasterMgr::SelectDungeonBoss(Theme const* theme, Session const* session)
+uint32 DungeonMasterMgr::SelectDungeonBoss(Theme const* theme, Session const* session, Expedition::RandomStream* random)
 {
     if (!theme) return 0;
 
@@ -1833,11 +1743,11 @@ uint32 DungeonMasterMgr::SelectDungeonBoss(Theme const* theme, Session const* se
         if (session && session->ExpeditionRun && session->RunProfile.RunMode != Expedition::Mode::Party)
             return 0;
 
-        return SelectCreatureForTheme(theme, true, session);
+        return SelectCreatureForTheme(theme, true, session, random);
     }
 
     std::sort(candidates.begin(), candidates.end());
-    uint32 entry = candidates[session && session->ExpeditionRun
+    uint32 entry = candidates[random ? random->Next(uint32(candidates.size())) : session
         ? session->ContentRandom.Next(uint32(candidates.size())) : RandInt<size_t>(0, candidates.size() - 1)];
     LOG_DEBUG("module", "DungeonMaster: Selected dungeon boss entry {} from {} candidates (theme '{}')",
         entry, candidates.size(), theme->Name);
@@ -1847,160 +1757,214 @@ uint32 DungeonMasterMgr::SelectDungeonBoss(Theme const* theme, Session const* se
 // Death handling
 void DungeonMasterMgr::HandleCreatureDeath(Creature* creature, Session* session)
 {
-    if (!creature || !session || !session->IsActive())
+    std::lock_guard<std::recursive_mutex> guard(_sessionMutex);
+    if (!creature || !session || !session->IsActive() || creature->IsAlive()
+        || !Expedition::SameInstance(session->MapId, session->InstanceId,
+            creature->GetMapId(), creature->GetInstanceId()))
         return;
 
-    LOG_INFO("module", "DungeonMaster: HandleCreatureDeath called for {} (GUID: {}) in session {}",
-        creature->GetName(), creature->GetGUID().GetCounter(), session->SessionId);
-
-    for (auto& sc : session->SpawnedCreatures)
+    for (auto& actor : session->SpawnedCreatures)
     {
-        if (sc.Guid == creature->GetGUID())
+        if (actor.Guid != creature->GetGUID())
+            continue;
+
+        if (!Expedition::Owns(actor.Identity, session->RunId, creature->GetMapId(), creature->GetInstanceId())
+            || !Expedition::Rewardable(actor.Identity.Role))
+            return;
+
+        if (actor.Life != Expedition::ActorLife::DeadConfirmed
+            && !Expedition::ConfirmActorDeath(actor.Life, true, true))
+            return;
+
+        actor.IsDead = true;
+        if (!actor.LootFilled)
         {
-            // Mark dead if not already (boss-AI path via OnUnitDeath may arrive
-            // here first when creatures don't use our custom AI).
-            if (!sc.IsDead)
-                sc.IsDead = true;
-
-            LOG_INFO("module", "DungeonMaster: Processing death for {} (Boss: {}, Elite: {}, LootFilled: {}, KillCredited: {})",
-                creature->GetName(), sc.IsBoss, sc.IsElite, sc.LootFilled, sc.KillCredited);
-
-            // ---- Loot: always fill here (OnUnitDeath fires AFTER core death processing) ----
-            if (!sc.LootFilled)
-            {
-                sc.LootFilled = true;
-                FillCreatureLoot(creature, session, sc.IsBoss);
-            }
-
-            // ---- Kill credit: only once ----
-            if (!sc.KillCredited)
-            {
-                sc.KillCredited = true;
-                GiveKillXP(session, sc.IsBoss, sc.IsElite);
-
-                if (sc.IsBoss)
-                {
-                    PendingPhaseCheck ppc;
-                    ppc.DeathPos   = { creature->GetPositionX(), creature->GetPositionY(),
-                                       creature->GetPositionZ(), creature->GetOrientation() };
-                    ppc.DeathTime  = GameTime::GetGameTime().count();
-                    ppc.OrigEntry  = creature->GetEntry();
-                    ppc.Resolved   = false;
-                    session->PendingPhaseChecks.push_back(ppc);
-
-                    LOG_INFO("module", "DungeonMaster: Boss '{}' died — deferring kill count for phase check",
-                        creature->GetName());
-                }
-                else
-                {
-                    ++session->MobsKilled;
-                    for (auto& pd : session->Players)
-                        ++pd.MobsKilled;
-                }
-            }
-            break;
+            actor.LootFilled = true;
+            FillCreatureLoot(creature, session, actor.IsBoss);
         }
-    }
+        if (actor.KillCredited)
+            return;
 
-    // Completion is now handled by the phase check system in Update()
+        actor.KillCredited = true;
+        if (actor.IsBoss)
+        {
+            ++session->BossesKilled;
+            ++session->PendingRewardEvents;
+            BeginEncounterRewards(*session, actor.EncounterId, actor.Identity.Actor, actor.Entry);
+            SetGeneratedEncounterState(creature, actor.EncounterId, Expedition::EncounterStatus::Done);
+
+            EarnEncounterRewards(*session, creature, actor.EncounterId, false);
+            HandleBossDeath(session);
+        }
+        else
+            ++session->MobsKilled;
+
+        for (auto& participant : session->Players)
+            if (Player* player = ObjectAccessor::FindPlayer(participant.PlayerGuid);
+                player && participant.ReturnAllowed && Expedition::SameInstance(session->MapId, session->InstanceId,
+                    player->GetMapId(), player->GetInstanceId()) && player->IsAtGroupRewardDistance(creature))
+            {
+                if (actor.IsBoss)
+                    ++participant.BossesKilled;
+                else
+                    ++participant.MobsKilled;
+            }
+
+        if (session->TotalBosses && session->BossesKilled == session->TotalBosses)
+        {
+            // Eligibility and economic claims are captured at the final kill, before the exit countdown.
+            EarnEncounterRewards(*session, creature, 0, true);
+            session->State = SessionState::Completed;
+            session->EndTime = GameTime::GetGameTime().count();
+            JournalRunResult(*session);
+            for (auto const& participant : session->Players)
+                if (Player* player = ObjectAccessor::FindPlayer(participant.PlayerGuid))
+                    ChatHandler(player->GetSession()).SendSysMessage(
+                        "[Dungeon Master] Final boss defeated. Saving encounter and reward entitlements...");
+        }
+        if (actor.IsBoss)
+            CommitEncounterRewards(session->TotalBosses && session->BossesKilled == session->TotalBosses);
+
+        return;
+    }
+}
+
+void DungeonMasterMgr::ConfirmEncounterRewards(uint64 runId, uint32 sessionId, uint32 encounter, bool completion)
+{
+    std::lock_guard<std::recursive_mutex> guard(_sessionMutex);
+    Session* session = GetSession(sessionId);
+    if (!session || session->RunId != runId || !session->ConfirmedRewardEvents.insert(encounter).second)
+        return;
+
+    if (session->PendingRewardEvents)
+        --session->PendingRewardEvents;
+
+    if (completion)
+        session->CompletionIntentCommitted = true;
+
+    if (!session->CompletionConfirmed && Expedition::CanAdvanceFloor(session->IsComplete(),
+        session->CompletionIntentCommitted, session->PendingRewardEvents))
+    {
+        session->CompletionConfirmed = true;
+        session->CompletionConfirmedAt = GameTime::GetGameTime().count();
+        if (session->RoguelikeRunId)
+            sRoguelikeMgr->RecordCompletedFloor(session->RoguelikeRunId, *session);
+
+        if (session->Rules.AnnounceCompletion)
+            for (auto const& participant : session->Players)
+                if (Player* player = ObjectAccessor::FindPlayer(participant.PlayerGuid))
+                    ChatHandler(player->GetSession()).PSendSysMessage(
+                        "[Dungeon Master] Expedition complete. Reward entitlements saved; eligible rewards will arrive by mail. Exit in {} seconds.",
+                        session->RoguelikeRunId ? session->Rules.RogueTransitionDelaySeconds : session->Rules.CompletionDelaySeconds);
+    }
+    else
+        for (auto const& participant : session->Players)
+            if (Player* player = ObjectAccessor::FindPlayer(participant.PlayerGuid))
+                ChatHandler(player->GetSession()).SendSysMessage(
+                    "[Dungeon Master] Encounter saved. Eligible reward entitlements are safely recorded.");
+
+    if (!session->PendingRewardEvents && session->EndAfterRewards)
+    {
+        bool success = session->EndAfterRewardsSuccess;
+        session->EndAfterRewards = false;
+        EndSession(sessionId, success);
+    }
+}
+
+void DungeonMasterMgr::OnOriginalGroupMemberRemoved(ObjectGuid group, ObjectGuid member)
+{
+    std::lock_guard<std::recursive_mutex> guard(_sessionMutex);
+    for (auto& [id, session] : _activeSessions)
+        if (session.OriginalGroupGuid == group)
+            if (auto* participant = session.GetPlayerData(member))
+                participant->ReturnAllowed = false;
+}
+void DungeonMasterMgr::OnOriginalGroupLeaderChanged(ObjectGuid group, ObjectGuid leader)
+{
+    std::lock_guard<std::recursive_mutex> guard(_sessionMutex);
+    for (auto& [id, session] : _activeSessions)
+        if (session.OriginalGroupGuid == group)
+            if (auto* participant = session.GetPlayerData(leader); participant && participant->ReturnAllowed)
+            {
+                session.LeaderGuid = leader;
+                if (session.RoguelikeRunId)
+                    sRoguelikeMgr->OnFloorLeaderChanged(session.RoguelikeRunId, session.SessionId, leader);
+            }
 }
 
 void DungeonMasterMgr::HandleBossDeath(Session* session)
 {
-    if (!session) return;
-    for (const auto& pd : session->Players)
-        if (Player* p = ObjectAccessor::FindPlayer(pd.PlayerGuid))
-        {
-            if (session->BossesKilled < session->TotalBosses && p->GetSession())
-            {
-                char buf[128];
-                snprintf(buf, sizeof(buf),
-                    "|cFFFFFF00[Dungeon Master]|r Boss defeated! |cFFFFFFFF%u|r remaining.",
-                    session->TotalBosses - session->BossesKilled);
-                ChatHandler(p->GetSession()).SendSysMessage(buf);
-            }
-        }
+    if (!session)
+        return;
+
+    for (auto const& participant : session->Players)
+        if (Player* player = ObjectAccessor::FindPlayer(participant.PlayerGuid); player && player->GetSession())
+            ChatHandler(player->GetSession()).PSendSysMessage("[Dungeon Master] Boss defeated: {}/{}. Saving encounter rewards...",
+                session->BossesKilled, session->TotalBosses);
 }
 
-    // Called from JustDied hook — fills loot before corpse is opened
-void DungeonMasterMgr::OnCreatureDeathHook(Creature* creature)
+void DungeonMasterMgr::OnCreatureDeathHook(Creature*)
 {
-    if (!creature) return;
+    // JustDied is inside Unit::Kill. Native death cleanup can still clear loot afterward.
+    // The later OnUnitDeath hook owns the authoritative credit and generated corpse loot.
+}
 
-    LOG_INFO("module", "DungeonMaster: OnCreatureDeathHook called for {} (GUID: {})",
-        creature->GetName(), creature->GetGUID().GetCounter());
-
-    std::lock_guard<std::recursive_mutex> lock(_sessionMutex);
-
-    for (auto& [sid, session] : _activeSessions)
+void DungeonMasterMgr::EarnEncounterRewards(Session& session, Creature* creature, uint32 encounter, bool completion)
+{
+    for (auto& participant : session.Players)
     {
-        if (!session.IsActive())
-            continue;
-        if (creature->GetMapId() != session.MapId || (session.ExpeditionRun
-            && creature->GetInstanceId() != session.InstanceId))
+        Player* player = ObjectAccessor::FindPlayer(participant.PlayerGuid);
+        if (!participant.ReturnAllowed || !player || !Expedition::SameInstance(session.MapId, session.InstanceId,
+                player->GetMapId(), player->GetInstanceId()) || !player->IsAtGroupRewardDistance(creature))
             continue;
 
-        for (auto& sc : session.SpawnedCreatures)
+        ScopedLootRandom rewardRandom(&session, 0x434f4d504c455445ULL ^ participant.PlayerGuid.GetRawValue()
+            ^ (uint64(encounter) << 32));
+        uint32 event = completion ? 0 : encounter;
+        uint32 emblems = Expedition::EmblemCount(session.Rules.Emblems, session.EffectiveLevel,
+            player->GetLevel(), participant.IsBot, completion);
+        EarnReward(session, event, participant.PlayerGuid, RewardKind::Emblem,
+            session.Rules.Emblems.Item, emblems, 0, session.Rules.Emblems.DailyCap);
+        if (!completion)
+            continue;
+
+        participant.CompletionEligible = true;
+        if (participant.IsBot)
+            continue;
+        uint8 rewardLevel = std::min(session.EffectiveLevel, player->GetLevel());
+        if (session.RoguelikeRunId)
         {
-            if (sc.Guid == creature->GetGUID())
-            {
-                if (sc.IsDead)
-                {
-                    LOG_WARN("module", "DungeonMaster: OnCreatureDeathHook - creature {} already marked as dead",
-                        creature->GetGUID().GetCounter());
-                    return;
-                }
+            std::array<std::vector<uint32>, 3> choices;
+            for (uint8 quality = 2; quality <= 4; ++quality)
+                for (uint32 candidate = 0; candidate < 8; ++candidate)
+                    if (uint32 entry = SelectRewardItem(rewardLevel, quality, player->getClass(), &session, player))
+                        choices[quality - 2].push_back(entry);
 
-                sc.IsDead = true;
-                LOG_INFO("module", "DungeonMaster: OnCreatureDeathHook processing death for {} (Boss: {}, Elite: {})",
-                    creature->GetName(), sc.IsBoss, sc.IsElite);
-
-                // ----------------------------------------------------------
-                // IMPORTANT: Do NOT call FillCreatureLoot here!
-                // This hook fires from JustDied, which runs INSIDE
-                // Creature::setDeathState / Unit::Kill.  After JustDied
-                // returns, the core clears creature->loot and removes
-                // UNIT_DYNFLAG_LOOTABLE for creatures with no template loot
-                // table, wiping everything we added.
-                //
-                // Loot is filled in HandleCreatureDeath (OnUnitDeath hook)
-                // which fires AFTER the core's death processing completes.
-                // ----------------------------------------------------------
-
-                // Credit kill XP now (safe — doesn't depend on loot timing)
-                if (!sc.KillCredited)
-                {
-                    sc.KillCredited = true;
-                    GiveKillXP(&session, sc.IsBoss, sc.IsElite);
-
-                    if (sc.IsBoss)
-                    {
-                        PendingPhaseCheck ppc;
-                        ppc.DeathPos   = { creature->GetPositionX(), creature->GetPositionY(),
-                                           creature->GetPositionZ(), creature->GetOrientation() };
-                        ppc.DeathTime  = GameTime::GetGameTime().count();
-                        ppc.OrigEntry  = creature->GetEntry();
-                        ppc.Resolved   = false;
-                        session.PendingPhaseChecks.push_back(ppc);
-
-                        LOG_INFO("module", "DungeonMaster: Boss '{}' died — deferring kill count for phase check (entry {})",
-                            creature->GetName(), creature->GetEntry());
-                    }
-                    else
-                    {
-                        ++session.MobsKilled;
-                        for (auto& pd : session.Players)
-                            ++pd.MobsKilled;
-                    }
-                }
-
-                LOG_DEBUG("module", "DungeonMaster: Creature {} (entry {}) death handled via hook "
-                    "(session {}, boss={}).  Loot deferred to OnUnitDeath.",
-                    creature->GetGUID().ToString(), creature->GetEntry(),
-                    sid, sc.IsBoss);
-                return;
-            }
+            sRoguelikeMgr->RecordCompletedFloorRecipient(session.RoguelikeRunId,
+                participant.PlayerGuid, rewardLevel, std::move(choices));
         }
+        uint32 item = 0;
+        uint8 desiredQuality = 4;
+        if (!session.ExpeditionRun)
+            desiredQuality = DrawLoot<uint32>(&session, 1, 100) <= session.Rules.CompletionEpicChance ? 4
+                : DrawLoot<uint32>(&session, 1, 100) <= session.Rules.CompletionRareChance ? 3 : 2;
+
+        if (DrawLoot<uint32>(&session, 1, 100) <= session.Rules.ItemChance)
+            for (uint8 quality = desiredQuality; quality >= 2; --quality)
+                if ((item = SelectRewardItem(rewardLevel, quality, player->getClass(), &session, player)))
+                    break;
+
+        EarnReward(session, 0, participant.PlayerGuid, RewardKind::CompletionEquipment, item, item ? 1 : 0);
+        // GoldCap is the complete run's global budget, shared by corpse gold and personal completion.
+        uint32 budget = session.RunProfile.GoldCap / 2;
+        if (!session.ExpeditionRun)
+        {
+            double configured = (double(session.Rules.GoldBase) + double(session.MobsKilled) * session.Rules.GoldPerMob
+                + double(session.BossesKilled) * session.Rules.GoldPerBoss) * session.Rules.LegacyRewardMultiplier;
+            budget = uint32(std::clamp<double>(configured, 0, budget));
+        }
+        uint32 gold = budget / std::max<uint32>(1, session.RunSnapshot.Participants);
+        EarnReward(session, 0, participant.PlayerGuid, RewardKind::CompletionGold, 0, 0, gold);
     }
 }
 
@@ -2011,21 +1975,24 @@ void DungeonMasterMgr::HandlePlayerDeath(Player* player, Session* session)
     if (PlayerSessionData* pd = session->GetPlayerData(player->GetGUID()))
         ++pd->Deaths;
 
-    // Block release-spirit; auto-rez instead
-    player->SetFlag(PLAYER_FIELD_BYTES, PLAYER_FIELD_BYTE_NO_RELEASE_WINDOW);
-    player->RemoveFlag(PLAYER_FIELD_BYTES, PLAYER_FIELD_BYTE_RELEASE_TIMER);
+    if (session->Rules.RespawnAtStart)
+    {
+        player->SetFlag(PLAYER_FIELD_BYTES, PLAYER_FIELD_BYTE_NO_RELEASE_WINDOW);
+        player->RemoveFlag(PLAYER_FIELD_BYTES, PLAYER_FIELD_BYTE_RELEASE_TIMER);
+    }
 
     if (session->IsPartyWiped())
     {
         ++session->Wipes;
 
-        if (session->ExpeditionRun && (!sDMConfig->GetMaxWipes() || session->Wipes < sDMConfig->GetMaxWipes()))
+        if (session->ExpeditionRun && (!session->Rules.MaximumWipes || session->Wipes < session->Rules.MaximumWipes))
         {
             if (Map* map = sMapMgr->FindMap(session->MapId, session->InstanceId))
                 for (auto const& actor : session->SpawnedCreatures)
                     if (Creature* creature = map->GetCreature(actor.Guid); creature && creature->IsAlive())
                         creature->AI()->EnterEvadeMode(CreatureAI::EVADE_REASON_OTHER);
 
+            if (session->Rules.RespawnAtStart)
             for (auto const& data : session->Players)
                 if (Player* member = ObjectAccessor::FindPlayer(data.PlayerGuid); member
                     && Expedition::SameInstance(session->MapId, session->InstanceId,
@@ -2053,7 +2020,7 @@ void DungeonMasterMgr::HandlePlayerDeath(Player* player, Session* session)
         session->State   = SessionState::Failed;
         session->EndTime = GameTime::GetGameTime().count();
 
-        for (const auto& psd : session->Players)
+        for (auto const& psd : session->Players)
         {
             Player* p = ObjectAccessor::FindPlayer(psd.PlayerGuid);
             if (!p) continue;
@@ -2077,312 +2044,47 @@ void DungeonMasterMgr::HandlePlayerDeath(Player* player, Session* session)
 }
 
 // Rewards
-void DungeonMasterMgr::DistributeRewards(Session* session)
+void DungeonMasterMgr::DistributeRoguelikeRewards(uint32 tier, uint64 rewardRunId, uint32 goldRemaining,
+    std::vector<RoguelikePlayerData> const& participants)
 {
-    if (!session) return;
-    if (session->ExpeditionRun)
+    Session reward;
+    reward.RunId = rewardRunId;
+    reward.Seed = rewardRunId;
+    uint32 recipients = uint32(std::count_if(participants.begin(), participants.end(),
+        [](auto const& participant) { return participant.EarnedCompletion && !participant.IsBot; }));
+    uint32 goldPerRecipient = goldRemaining / std::max<uint32>(1, recipients);
+    for (auto const& participant : participants)
     {
-        for (auto const& data : session->Players)
-        {
-            Player* player = ObjectAccessor::FindPlayer(data.PlayerGuid);
-            if (!player || !player->GetSession() || player->GetSession()->IsSocketClosed()
-                || !Expedition::SameInstance(session->MapId, session->InstanceId,
-                    player->GetMapId(), player->GetInstanceId()))
-                continue;
-
-            uint32 gold = std::min(session->RunProfile.GoldCap,
-                uint32(session->EffectiveLevel) * 500u * (1u + uint32(session->RunProfile.RunMode)
-                + uint32(session->RunProfile.Difficulty)));
-            GiveGoldReward(player, gold);
-            GiveItemReward(player, std::min(session->EffectiveLevel, player->GetLevel()), 4, session);
-        }
-        return;
-    }
-    const DifficultyTier* diff = sDMConfig->GetDifficulty(session->DifficultyId);
-    if (!diff) return;
-
-
-    uint32 lvl       = session->EffectiveLevel;
-    uint32 baseGold  = lvl * 500;
-    uint32 mobGold   = session->MobsKilled  * (lvl * 10);
-    uint32 bossGold  = session->BossesKilled * (lvl * 500);
-    uint32 total     = static_cast<uint32>((baseGold + mobGold + bossGold) * diff->RewardMultiplier);
-    uint32 perPlayer = total / std::max<uint32>(1, session->Players.size());
-
-    uint8 rewardLevel = static_cast<uint8>(std::min<uint32>(lvl, 80));
-
-    LOG_INFO("module", "DungeonMaster: DistributeRewards — EffectiveLevel={}, rewardLevel={}, "
-        "rewardPool={} items, players={}",
-        lvl, rewardLevel, _rewardItems.size(), session->Players.size());
-
-    for (const auto& pd : session->Players)
-    {
-        Player* p = ObjectAccessor::FindPlayer(pd.PlayerGuid);
-        if (!p || !p->IsInWorld())
-        {
-            LOG_WARN("module", "DungeonMaster: Player {} not found/not in world for rewards", pd.PlayerGuid.GetCounter());
+        if (!participant.EarnedCompletion || participant.IsBot)
             continue;
-        }
 
-        // Gold goes directly to wallet
-        GiveGoldReward(p, perPlayer);
-
-        // Completion item: roll epic first, then rare, fallback green
-        // Item goes directly to inventory (mail fallback if bags full)
-        uint8 quality = 2;  // green baseline
-        if (RandInt<uint32>(1, 100) <= sDMConfig->GetEpicChance())
-            quality = 4;
-        else if (RandInt<uint32>(1, 100) <= sDMConfig->GetRareChance())
-            quality = 3;
-
-        GiveItemReward(p, rewardLevel, quality);
-    }
-}
-
-
-void DungeonMasterMgr::GiveKillXP(Session* session, bool isBoss, bool isElite)
-{
-    if (!session) return;
-
-    for (const auto& pd : session->Players)
-    {
-        Player* p = ObjectAccessor::FindPlayer(pd.PlayerGuid);
-        if (!p || !p->IsAlive()) continue;
-        if (session->ExpeditionRun && !Expedition::SameInstance(session->MapId, session->InstanceId,
-            p->GetMapId(), p->GetInstanceId())) continue;
-        if (p->GetLevel() >= sWorld->getIntConfig(CONFIG_MAX_PLAYER_LEVEL)) continue;
-
-        uint32 baseXP = (p->GetLevel() * 5) + 45;
-
-        float mult = 1.0f;
-        if (isBoss)       mult = 10.0f;
-        else if (isElite) mult = 2.0f;
-
-        uint32 xp = static_cast<uint32>(baseXP * mult);
-        p->GiveXP(xp, nullptr);
-    }
-}
-
-void DungeonMasterMgr::GiveGoldReward(Player* player, uint32 amount)
-{
-    if (!player || !amount) return;
-    player->ModifyMoney(amount);
-
-    if (player->GetSession())
-    {
-        char buf[128];
-        snprintf(buf, sizeof(buf),
-            "|cFFFFD700[Dungeon Master]|r You received: |cFFFFD700%u|rg |cFFC0C0C0%u|rs |cFFB87333%u|rc",
-            amount / 10000, (amount % 10000) / 100, amount % 100);
-        ChatHandler(player->GetSession()).SendSysMessage(buf);
-    }
-}
-
-void DungeonMasterMgr::GiveItemReward(Player* player, uint8 level, uint8 quality, Session const* session)
-{
-    uint32 playerClass = player->getClass();
-    uint32 itemEntry = SelectRewardItem(level, quality, playerClass, session);
-
-    // Quality fallback: if requested quality isn't found, try lower qualities
-    // but still maintain level appropriateness
-    if (!itemEntry && quality > 2)
-    {
-        LOG_WARN("module", "DungeonMaster: No quality {} items for level {}, class {}. Trying lower quality...",
-            quality, level, playerClass);
-        for (uint8 q = quality - 1; q >= 2 && !itemEntry; --q)
-            itemEntry = SelectRewardItem(level, q, playerClass, session);
-    }
-
-    if (!itemEntry)
-    {
-        LOG_ERROR("module", "DungeonMaster: No suitable reward item for player {} (level {}, class {}, quality {}). "
-            "Reward pool has {} items total. Gold only.",
-            player->GetName(), level, playerClass, quality, _rewardItems.size());
-        if (player->GetSession())
-            ChatHandler(player->GetSession()).SendSysMessage(
-                "|cFFFF0000[Dungeon Master]|r No suitable gear found for your level and class. Gold only.");
-        return;
-    }
-
-    LOG_INFO("module", "DungeonMaster: Giving item {} to {} (level {}, quality {}, class {})",
-        itemEntry, player->GetName(), level, quality, playerClass);
-
-    ItemPosCountVec dest;
-    if (player->CanStoreNewItem(NULL_BAG, NULL_SLOT, dest, itemEntry, 1) == EQUIP_ERR_OK)
-    {
-        if (Item* item = player->StoreNewItem(dest, itemEntry, true))
+        uint32 personalTier = std::min(tier, participant.LastCompletedTier);
+        auto budget = Expedition::LegacyEndRewards(personalTier, participant.RewardLevel);
+        Expedition::RandomStream random(rewardRunId, participant.PlayerGuid.GetCounter());
+        uint32 slot = 0x80000000u;
+        auto equipment = [&](uint8 quality)
         {
-            player->SendNewItem(item, 1, true, false);
-            if (const ItemTemplate* t = sObjectMgr->GetItemTemplate(itemEntry))
-            {
-                if (player->GetSession())
-                {
-                    char buf[256];
-                    snprintf(buf, sizeof(buf),
-                        "|cFFFFD700[Dungeon Master]|r You received: |cFFFFFFFF%s|r", t->Name1.c_str());
-                    ChatHandler(player->GetSession()).SendSysMessage(buf);
-                }
-            }
-        }
-    }
-    else
-    {
-        // Bags full — mail the item instead.
-        Item* mailItem = Item::CreateItem(itemEntry, 1, player);
-        if (mailItem)
-        {
-            CharacterDatabaseTransaction trans = CharacterDatabase.BeginTransaction();
-            MailDraft("Dungeon Master Reward", "Your bags were full. Here is your reward!")
-                .AddItem(mailItem)
-                .SendMailTo(trans,
-                    MailReceiver(player, player->GetGUID().GetCounter()),
-                    MailSender(MAIL_NORMAL, 0, MAIL_STATIONERY_GM));
-            CharacterDatabase.CommitTransaction(trans);
-            if (player->GetSession())
-                ChatHandler(player->GetSession()).SendSysMessage(
-                    "|cFFFFD700[Dungeon Master]|r Bags full! Reward mailed to you.");
-        }
-        else
-        {
-            LOG_ERROR("module", "DungeonMaster: Failed to create mail item {} for {}", itemEntry, player->GetName());
-        }
-    }
-}
+            while (quality > 2 && participant.RewardChoices[quality - 2].empty())
+                --quality;
 
-    // Mail a reward item to player
-void DungeonMasterMgr::MailItemReward(Player* player, uint8 level, uint8 quality,
-                                       const std::string& subject, const std::string& body)
-{
-    if (!player || !player->IsInWorld()) return;
+            auto const& choices = participant.RewardChoices[quality - 2];
+            if (!choices.empty())
+                EarnReward(reward, slot++, participant.PlayerGuid, RewardKind::RoguelikeEquipment,
+                    choices[random.Next(uint32(choices.size()))], 1);
+        };
+        for (uint32 i = 0; i < budget.EpicItems; ++i)
+            equipment(4);
 
-    uint32 playerClass = player->getClass();
-    uint32 itemEntry = SelectRewardItem(level, quality, playerClass);
+        if (random.Next(100) < budget.BonusEpicChance)
+            equipment(4);
 
-    // Quality fallback
-    if (!itemEntry && quality > 2)
-    {
-        for (uint8 q = quality - 1; q >= 2 && !itemEntry; --q)
-            itemEntry = SelectRewardItem(level, q, playerClass);
-    }
+        for (uint32 i = 0; i < budget.RareItems; ++i)
+            equipment(3);
 
-    // Level window fallback
-    if (!itemEntry)
-    {
-        uint8 windows[] = { 15, 25, 80 };
-        for (uint8 w : windows)
-        {
-            uint8 lo = (level > w) ? level - w : 1;
-            uint8 hi = std::min<uint8>(level + w, 80);
-            for (const auto& ri : _rewardItems)
-            {
-                if (ri.Quality < 2 || ri.Quality > 4) continue;
-                if (ri.MinLevel < lo || ri.MinLevel > hi) continue;
-                if (ri.AllowableClass != -1 && !(ri.AllowableClass & (1 << (playerClass - 1))))
-                    continue;
-                itemEntry = ri.Entry;
-                break;
-            }
-            if (itemEntry) break;
-        }
-    }
+        for (uint32 i = 0; i < budget.UncommonItems; ++i)
+            equipment(2);
 
-    if (!itemEntry)
-    {
-        LOG_ERROR("module", "DungeonMaster: No reward item found for mail to {} (level {}, class {})",
-            player->GetName(), level, playerClass);
-        return;
-    }
-
-    Item* mailItem = Item::CreateItem(itemEntry, 1, player);
-    if (mailItem)
-    {
-        // Must use a real transaction (nullptr crashes SendMailTo)
-        // inside SendMailTo when it calls trans->Append() on the null ptr.
-        CharacterDatabaseTransaction trans = CharacterDatabase.BeginTransaction();
-
-        MailDraft(subject, body)
-            .AddItem(mailItem)
-            .SendMailTo(trans,
-                MailReceiver(player, player->GetGUID().GetCounter()),
-                MailSender(MAIL_NORMAL, 0, MAIL_STATIONERY_GM));
-
-        CharacterDatabase.CommitTransaction(trans);
-
-        if (const ItemTemplate* t = sObjectMgr->GetItemTemplate(itemEntry))
-        {
-            if (player->GetSession())
-            {
-                char buf[256];
-                snprintf(buf, sizeof(buf),
-                    "|cFFFFD700[Dungeon Master]|r Reward mailed: |cFFFFFFFF%s|r", t->Name1.c_str());
-                ChatHandler(player->GetSession()).SendSysMessage(buf);
-            }
-        }
-    }
-    else
-    {
-        LOG_ERROR("module", "DungeonMaster: Failed to create mail item {} for {}", itemEntry, player->GetName());
-    }
-}
-
-
-void DungeonMasterMgr::DistributeRoguelikeRewards(uint32 tier, uint8 effectiveLevel,
-                                                    const std::vector<ObjectGuid>& playerGuids)
-{
-    uint8 rewardLevel = static_cast<uint8>(std::min<uint32>(effectiveLevel, 80));
-
-
-    uint32 baseGold = effectiveLevel * 500u;
-    uint32 tierGold = baseGold * tier;
-
-    // Epic chance scales with tier
-    uint32 epicChance = std::min<uint32>(5 + (tier * 5), 80);
-
-
-    uint32 blueItems  = 1;
-    uint32 greenItems = 0;
-    uint32 epicItems  = 0;
-
-    if (tier >= 9)      { blueItems = 3; epicItems = 1; }
-    else if (tier >= 7) { blueItems = 2; epicItems = 1; }
-    else if (tier >= 5) { blueItems = 2; }
-    else if (tier >= 3) { blueItems = 1; greenItems = 1; }
-
-    LOG_INFO("module", "DungeonMaster: DistributeRoguelikeRewards — tier={}, level={}, "
-        "blue={}, green={}, epic={}, epicChance={}%, gold={}",
-        tier, rewardLevel, blueItems, greenItems, epicItems, epicChance, tierGold);
-
-    for (const auto& guid : playerGuids)
-    {
-        Player* p = ObjectAccessor::FindPlayer(guid);
-        if (!p || !p->IsInWorld()) continue;
-
-        // Gold
-        GiveGoldReward(p, tierGold);
-
-        // Items go directly to inventory (mail fallback if bags full)
-
-        // Guaranteed epic items
-        for (uint32 i = 0; i < epicItems; ++i)
-            GiveItemReward(p, rewardLevel, 4);
-
-        // Roll for bonus epics
-        if (epicItems == 0 && RandInt<uint32>(1, 100) <= epicChance)
-            GiveItemReward(p, rewardLevel, 4);
-        else if (epicItems > 0 && tier >= 9 && RandInt<uint32>(1, 100) <= 25)
-            GiveItemReward(p, rewardLevel, 4);
-
-        // Blue items
-        for (uint32 i = 0; i < blueItems; ++i)
-            GiveItemReward(p, rewardLevel, 3);
-
-        // Green items
-        for (uint32 i = 0; i < greenItems; ++i)
-            GiveItemReward(p, rewardLevel, 2);
-
-        if (p->GetSession())
-            ChatHandler(p->GetSession()).SendSysMessage(
-                "|cFF00FFFF[Roguelike]|r Rewards added to your inventory!");
+        EarnReward(reward, 0, participant.PlayerGuid, RewardKind::RoguelikeGold, 0, 0, std::min(budget.Gold, goldPerRecipient));
     }
 }
 
@@ -2450,7 +2152,7 @@ static float ScoreItemForClass(uint32 itemEntry, uint32 playerClass)
     return primaryTotal / totalStats;
 }
 
-uint32 DungeonMasterMgr::SelectRewardItem(uint8 level, uint8 quality, uint32 playerClass, Session const* session)
+uint32 DungeonMasterMgr::SelectRewardItem(uint8 level, uint8 quality, uint32 playerClass, Session const* session, Player const* recipient)
 {
     uint8  maxArmor   = GetMaxArmorSubclass(playerClass);
     uint32 classMask  = GetClassBitmask(playerClass);
@@ -2472,7 +2174,12 @@ uint32 DungeonMasterMgr::SelectRewardItem(uint8 level, uint8 quality, uint32 pla
 
         for (const auto& ri : _rewardItems)
         {
-            if (session && session->ExpeditionRun && !Expedition::AllowsItem(
+            if (recipient && (recipient->CanUseItem(sObjectMgr->GetItemTemplate(ri.Entry)) != EQUIP_ERR_OK
+                || (sObjectMgr->GetItemTemplate(ri.Entry)->GetSkill()
+                    && !recipient->HasSkill(sObjectMgr->GetItemTemplate(ri.Entry)->GetSkill()))))
+                continue;
+
+            if (session && !Expedition::AllowsItem(
                 session->LootLimits, level, ri.MinLevel, ri.ItemLevel))
                 continue;
 
@@ -2497,6 +2204,7 @@ uint32 DungeonMasterMgr::SelectRewardItem(uint8 level, uint8 quality, uint32 pla
 
         if (!cands.empty())
         {
+            std::sort(cands.begin(), cands.end());
             LOG_INFO("module", "DungeonMaster: SelectRewardItem(level={}, quality={}, class={}) "
                 "-> {} candidates in window [{}, {}]",
                 level, quality, playerClass, cands.size(), lo, hi);
@@ -2510,7 +2218,8 @@ uint32 DungeonMasterMgr::SelectRewardItem(uint8 level, uint8 quality, uint32 pla
                     scored.push_back({entry, ScoreItemForClass(entry, playerClass)});
 
                 std::sort(scored.begin(), scored.end(),
-                    [](const auto& a, const auto& b) { return a.second > b.second; });
+                    [](auto const& a, auto const& b)
+                    { return a.second != b.second ? a.second > b.second : a.first < b.first; });
 
                 // Pick from the top third (at least 3 items)
                 size_t topN = std::max<size_t>(3, scored.size() / 3);
@@ -2555,11 +2264,11 @@ uint32 DungeonMasterMgr::SelectLootItem(uint8 level, uint8 minQuality, uint8 max
         std::vector<uint32> cands;
         for (const auto& li : _lootPool)
         {
-            if (session && session->ExpeditionRun && (li.ItemClass == 2 || li.ItemClass == 4)
+            if (session && (li.ItemClass == 2 || li.ItemClass == 4)
                 && !Expedition::AllowsItem(session->LootLimits, level, li.MinLevel, li.ItemLevel))
                 continue;
 
-            if (session && session->ExpeditionRun && li.MinLevel > level)
+            if (session && li.MinLevel > level)
                 continue;
 
             if (li.Quality < minQuality || li.Quality > maxQuality) continue;
@@ -2588,11 +2297,25 @@ uint32 DungeonMasterMgr::SelectLootItem(uint8 level, uint8 minQuality, uint8 max
                     if (li.SubClass > maxArmor) continue;
             }
 
+            if (session && (li.ItemClass == 2 || li.ItemClass == 4))
+            {
+                auto prototype = sObjectMgr->GetItemTemplate(li.Entry);
+                bool usable = false;
+                for (auto const& participant : session->Players)
+                    if (Player* member = ObjectAccessor::FindPlayer(participant.PlayerGuid); member && prototype
+                        && member->CanUseItem(prototype) == EQUIP_ERR_OK
+                        && (!prototype->GetSkill() || member->HasSkill(prototype->GetSkill())))
+                        usable = true;
+
+                if (!usable)
+                    continue;
+            }
             cands.push_back(li.Entry);
         }
 
         if (!cands.empty())
         {
+            std::sort(cands.begin(), cands.end());
             LOG_INFO("module", "DungeonMaster: SelectLootItem(level={}, quality={}-{}, eqOnly={}, class={}) "
                 "-> {} candidates in window [{}, {}]",
                 level, minQuality, maxQuality, equipmentOnly, playerClass, cands.size(), lo, hi);
@@ -2607,7 +2330,8 @@ uint32 DungeonMasterMgr::SelectLootItem(uint8 level, uint8 minQuality, uint8 max
                     scored.push_back({entry, ScoreItemForClass(entry, playerClass)});
 
                 std::sort(scored.begin(), scored.end(),
-                    [](const auto& a, const auto& b) { return a.second > b.second; });
+                    [](auto const& a, auto const& b)
+                    { return a.second != b.second ? a.second > b.second : a.first < b.first; });
 
                 size_t topN = std::max<size_t>(3, scored.size() / 3);
                 return scored[DrawLoot<size_t>(session, 0, topN - 1)].first;
@@ -2629,8 +2353,18 @@ void DungeonMasterMgr::FillCreatureLoot(Creature* creature, Session* session, bo
 {
     if (!creature || !session) return;
 
+    auto actor = std::find_if(session->SpawnedCreatures.begin(), session->SpawnedCreatures.end(),
+        [creature](auto const& value) { return value.Guid == creature->GetGUID(); });
+    if (actor == session->SpawnedCreatures.end() || !Expedition::Rewardable(actor->Identity.Role)
+        || !Expedition::Owns(actor->Identity, session->RunId, creature->GetMapId(), creature->GetInstanceId()))
+        return;
+
+    ScopedLootRandom corpseRandom(session, 0x434f525053454c54ULL ^ actor->Identity.Actor);
     Loot& loot = creature->loot;
     loot.clear();
+    // Native empty-loot handling runs before this post-death hook and can shorten decay.
+    creature->SetCorpseRemoveTime(600);
+    creature->RemoveUnitFlag(UNIT_FLAG_SKINNABLE);
 
     uint8 level = session->EffectiveLevel;
 
@@ -2662,8 +2396,8 @@ void DungeonMasterMgr::FillCreatureLoot(Creature* creature, Session* session, bo
     // Gold drop
     uint32 baseGold = isBoss ? (level * 2000u) : (level * 200u);
     loot.gold = std::max(500u, baseGold + DrawLoot<uint32>(session, 0, baseGold / 3));
-    if (session->ExpeditionRun)
-        loot.gold = std::min(loot.gold, session->RunProfile.GoldCap
+    if (IsExpeditionInstance(session->InstanceId))
+        loot.gold = std::min(loot.gold, session->RunProfile.GoldCap / 2
             / std::max(1u, session->TotalMobs + session->TotalBosses));
 
     // Item drops
@@ -2747,15 +2481,25 @@ void DungeonMasterMgr::FillCreatureLoot(Creature* creature, Session* session, bo
     loot.loot_type = LOOT_CORPSE;
     Player* looter = nullptr;
     Group*  group  = nullptr;
-    for (const auto& pd : session->Players)
+    loot.sourceWorldObjectGUID = creature->GetGUID();
+    for (auto const& participant : session->Players)
     {
-        Player* p = ObjectAccessor::FindPlayer(pd.PlayerGuid);
-        if (p && p->IsInWorld() && p->GetGroup())
+        Player* player = ObjectAccessor::FindPlayer(participant.PlayerGuid);
+        if (!player || !participant.ReturnAllowed || !Expedition::SameInstance(session->MapId, session->InstanceId,
+            player->GetMapId(), player->GetInstanceId()) || !player->IsAtLootRewardDistance(creature))
+            continue;
+
+        loot.FillNotNormalLootFor(player);
+        if (!looter)
         {
-            looter = p;
-            group  = p->GetGroup();
-            break;
+            looter = player;
+            group = player->GetGroup();
         }
+    }
+    if (looter)
+    {
+        loot.lootOwnerGUID = looter->GetGUID();
+        loot.roundRobinPlayer = looter->GetGUID();
     }
 
     if (group && looter)
@@ -2782,7 +2526,8 @@ void DungeonMasterMgr::FillCreatureLoot(Creature* creature, Session* session, bo
         for (const auto& pd : session->Players)
         {
             Player* p = ObjectAccessor::FindPlayer(pd.PlayerGuid);
-            if (p && p->IsInWorld() && p->GetMapId() == session->MapId)
+            if (p && p->IsInWorld() && Expedition::SameInstance(session->MapId, session->InstanceId,
+                p->GetMapId(), p->GetInstanceId()))
                 creature->SendUpdateToPlayer(p);
         }
 
@@ -2800,6 +2545,32 @@ void DungeonMasterMgr::FillCreatureLoot(Creature* creature, Session* session, bo
         creature->GetName(), creature->GetGUID().GetCounter(), isBoss, level, loot.gold, itemsAdded);
 }
 
+bool DungeonMasterMgr::HasPendingLootRolls(Session const& session) const
+{
+    if (Map* map = sMapMgr->FindMap(session.MapId, session.InstanceId))
+        for (auto const& actor : session.SpawnedCreatures)
+            if (Creature* corpse = actor.Guid ? map->GetCreature(actor.Guid) : nullptr; corpse && !corpse->IsAlive())
+                for (auto const& item : corpse->loot.items)
+                    if (item.is_blocked)
+                        return true;
+
+    return false;
+}
+
+void DungeonMasterMgr::ResolveLootRollTimeout(Session const& session)
+{
+    if (Map* map = sMapMgr->FindMap(session.MapId, session.InstanceId))
+        for (auto const& actor : session.SpawnedCreatures)
+            if (Creature* corpse = actor.Guid ? map->GetCreature(actor.Guid) : nullptr; corpse && !corpse->IsAlive())
+            {
+                if (Group* group = sGroupMgr->GetGroupByGUID(corpse->lootingGroupLowGUID))
+                    group->EndRoll(&corpse->loot);
+                else
+                    for (auto& item : corpse->loot.items)
+                        item.is_blocked = false;
+            }
+}
+
 // Session end / cleanup
 void DungeonMasterMgr::EndSession(uint32 sessionId, bool success)
 {
@@ -2811,25 +2582,57 @@ void DungeonMasterMgr::EndSession(uint32 sessionId, bool success)
         if (it == _activeSessions.end()) return;
 
         Session& s = it->second;
+        if (s.PendingRewardEvents)
+        {
+            s.EndAfterRewards = true;
+            s.EndAfterRewardsSuccess = success || s.IsComplete();
+            if (Map* map = sMapMgr->FindMap(s.MapId, s.InstanceId))
+                for (auto const& actor : s.SpawnedCreatures)
+                    if (Creature* creature = actor.Guid ? map->GetCreature(actor.Guid) : nullptr;
+                        creature && creature->IsAlive())
+                    {
+                        creature->AI()->EnterEvadeMode(CreatureAI::EVADE_REASON_OTHER);
+                        creature = map->GetCreature(actor.Guid);
+                        if (creature)
+                        {
+                            creature->SetReactState(REACT_PASSIVE);
+                            creature->SetUnitFlag(UNIT_FLAG_NON_ATTACKABLE | UNIT_FLAG_IMMUNE_TO_PC | UNIT_FLAG_IMMUNE_TO_NPC);
+                        }
+                    }
+            return;
+        }
+        if (s.EndAfterLoot && !HasPendingLootRolls(s))
+        {
+            success = s.EndAfterLootSuccess;
+            s.EndAfterLoot = false;
+            s.State = success ? SessionState::Completed : SessionState::Abandoned;
+        }
+        if (HasPendingLootRolls(s))
+        {
+            if (!s.EndAfterLoot)
+            {
+                s.EndAfterLootSuccess = success || s.IsComplete();
+                s.EndAfterLoot = true;
+                s.EndAfterLootAt = GameTime::GetGameTime().count();
+                s.State = SessionState::Completed;
+                if (Map* map = sMapMgr->FindMap(s.MapId, s.InstanceId))
+                    for (auto const& actor : s.SpawnedCreatures)
+                        if (Creature* creature = actor.Guid ? map->GetCreature(actor.Guid) : nullptr;
+                            creature && creature->IsAlive())
+                        {
+                            creature->AI()->EnterEvadeMode(CreatureAI::EVADE_REASON_OTHER);
+                            creature = map->GetCreature(actor.Guid);
+                            if (creature)
+                            {
+                                creature->SetReactState(REACT_PASSIVE);
+                                creature->SetUnitFlag(UNIT_FLAG_NON_ATTACKABLE | UNIT_FLAG_IMMUNE_TO_PC | UNIT_FLAG_IMMUNE_TO_NPC);
+                            }
+                        }
+            }
+            return;
+        }
         roguelikeRunId = s.RoguelikeRunId;
 
-        if (roguelikeRunId != 0)
-        {
-            LOG_INFO("module", "DungeonMaster: EndSession {} — roguelike run {}, delegating to RoguelikeMgr.",
-                sessionId, roguelikeRunId);
-
-            // Persist stats while session is still alive
-            UpdatePlayerStatsFromSession(s, success);
-
-            // Clean up mappings
-            uint32 savedInstanceId = s.InstanceId;
-            if (savedInstanceId != 0)
-                _instanceToSession.erase(savedInstanceId);
-            for (const auto& pd : s.Players)
-                _playerToSession.erase(pd.PlayerGuid);
-
-            _activeSessions.erase(it);
-        }
     } // lock released
 
     if (roguelikeRunId != 0)
@@ -2853,19 +2656,16 @@ void DungeonMasterMgr::EndSession(uint32 sessionId, bool success)
             if (p->GetSession())
                 ChatHandler(p->GetSession()).SendSysMessage(
                     success ? "|cFF00FF00[Dungeon Master]|r Challenge complete! Distributing rewards..."
-                            : "|cFFFF0000[Dungeon Master]|r Challenge ended. No rewards given.");
+                            : "|cFFFF0000[Dungeon Master]|r Challenge ended. Previously confirmed rewards are retained.");
 
-    if (success && s.State == SessionState::Completed)
-        DistributeRewards(&s);
-
+    JournalRunEnd(s, success);
     UpdatePlayerStatsFromSession(s, success);
     if (success && s.State == SessionState::Completed)
     {
-        Session ranking = s;
         if (s.ExpeditionRun)
-            ranking.DifficultyId = 100 + uint32(s.RunProfile.RunMode) * 10 + uint32(s.RunProfile.Difficulty);
-
-        SaveLeaderboardEntry(ranking);
+            JournalRunResult(s);
+        else
+            SaveLeaderboardEntry(s);
     }
 
     TeleportPartyOut(&s);
@@ -2876,7 +2676,7 @@ void DungeonMasterMgr::EndSession(uint32 sessionId, bool success)
     CleanupSession(s);
 
     for (const auto& pd : s.Players)
-        SetCooldown(pd.PlayerGuid);
+        SetCooldown(pd.PlayerGuid, s.Rules.CooldownSeconds);
 
     if (savedInstanceId != 0)
         _instanceToSession.erase(savedInstanceId);
@@ -2896,14 +2696,22 @@ void DungeonMasterMgr::CleanupRoguelikeSession(uint32 sessionId, bool success)
     if (it == _activeSessions.end()) return;
 
     Session& s = it->second;
+    if (s.PendingRewardEvents)
+    {
+        s.EndAfterRewards = true;
+        s.EndAfterRewardsSuccess = success;
+        return;
+    }
 
-
+    JournalRunEnd(s, success);
     UpdatePlayerStatsFromSession(s, success);
     if (success && s.State == SessionState::Completed)
         SaveLeaderboardEntry(s);
 
 
     uint32 savedInstanceId = s.InstanceId;
+    ReleaseExpeditionBinds(s);
+    CleanupSession(s);
 
     // Clean up mappings (no teleport/cooldowns for roguelike)
     if (savedInstanceId != 0)
@@ -2919,8 +2727,9 @@ void DungeonMasterMgr::CleanupRoguelikeSession(uint32 sessionId, bool success)
 
 void DungeonMasterMgr::CleanupSession(Session& s)
 {
-    if (s.ExpeditionRun && s.InstanceId)
+    if (s.InstanceId && IsExpeditionInstance(s.InstanceId))
     {
+        PublicEncounter::SetCustomEncounterMode(s.MapId, s.InstanceId, false);
         std::set<ObjectGuid> sources;
         for (auto const& actor : s.SpawnedCreatures)
             sources.insert(actor.Guid);
@@ -2952,6 +2761,9 @@ void DungeonMasterMgr::CleanupSession(Session& s)
                     }
                 }
         }
+        else
+            ReleaseExpeditionInstance(s.InstanceId);
+
         _instanceCreatureGuids.erase(s.InstanceId);
     }
 
@@ -2981,14 +2793,35 @@ void DungeonMasterMgr::RegisterOwnedCreature(ObjectGuid guid, uint8 level, uint3
     if (!guid || !level)
         return;
 
+    Expedition::ActorIdentity identity;
+    if (Session* session = GetSessionByInstance(instanceId))
+    {
+        identity = {session->RunId, session->MapId, instanceId, uint32(guid.GetCounter()), 0,
+            Expedition::ActorRole::Add};
+        for (auto const& actor : session->SpawnedCreatures)
+            if (actor.Guid == guid)
+                identity = actor.Identity;
+    }
     std::lock_guard<std::mutex> lock(_ownedMutex);
 
     OwnedCreature& oc = _ownedCreatures[{instanceId, guid}];
     if (oc.Level == 0)
         g_dmOwnedCount.fetch_add(1, std::memory_order_relaxed);
 
+    oc.Identity = identity;
     oc.Level      = level;
     oc.MaxHealth  = maxHealth;
+}
+
+bool DungeonMasterMgr::GetOwnedIdentity(ObjectGuid guid, uint32 instanceId, Expedition::ActorIdentity& identity) const
+{
+    std::lock_guard<std::mutex> guard(_ownedMutex);
+    auto found = _ownedCreatures.find({instanceId, guid});
+    if (found == _ownedCreatures.end())
+        return false;
+
+    identity = found->second.Identity;
+    return true;
 }
 
 bool DungeonMasterMgr::GetOwnedCreature(ObjectGuid guid, uint32 instanceId, uint8& level, uint32& maxHealth) const
@@ -3054,56 +2887,50 @@ void DungeonMasterMgr::ForgetOwnedCreaturesForInstance(uint32 instanceId)
 // matches on creature type only and no summon hook was installed, so an add
 // would otherwise enter the instance at its own template level — e.g. a level-69
 // Fel Imp inside a level-25 run, which the client marks with a skull.
-void DungeonMasterMgr::ScaleSummonedCreature(Creature* creature, Session* session)
+bool DungeonMasterMgr::ScaleSummonedCreature(Creature* creature, Session* session, uint64 visualSeed)
 {
-    if (!creature || !session)
-        return;
-
-    uint8 targetLevel = session->EffectiveLevel;
-    if (!targetLevel)
-        return;
-
-    creature->SetLevel(targetLevel);
-
-    uint8 unitClass = creature->GetCreatureTemplate()->unit_class;
-    const ClassLevelStatEntry* baseStats = GetBaseStatsForLevel(unitClass, targetLevel);
-
-    float hpMult  = CalculateHealthMultiplier(session);
-    float dmgMult = CalculateDamageMultiplier(session);
-
-    float finalHP = baseStats
-        ? static_cast<float>(baseStats->BaseHP) * hpMult
-        : creature->GetMaxHealth() * hpMult;
-
-    uint32 hp = std::max(1u, static_cast<uint32>(finalHP));
-    creature->SetMaxHealth(hp);
-    creature->SetHealth(hp);
-
-    if (baseStats)
+    if (!creature || !session || !Expedition::SameInstance(session->MapId, session->InstanceId,
+        creature->GetMapId(), creature->GetInstanceId()) || !HasUsableGeneratedModel(creature->GetCreatureTemplate()->Entry))
     {
-        float dmgBase = baseStats->BaseDamage;
-        float apBonus = static_cast<float>(baseStats->AttackPower) / 14.0f;
-        float atkTime = static_cast<float>(creature->GetCreatureTemplate()->BaseAttackTime) / 1000.0f;
-        if (atkTime <= 0.0f)
-            atkTime = 2.0f;
+        if (creature)
+            creature->DespawnOrUnsummon(1ms);
 
-        float minDmg = (dmgBase + apBonus) * atkTime * dmgMult;
-        float maxDmg = ((dmgBase * 1.15f) + apBonus) * atkTime * dmgMult;
-
-        minDmg = std::max(1.0f, minDmg);
-        maxDmg = std::max(minDmg, maxDmg);
-
-        SetGeneratedWeaponDamage(creature, minDmg, maxDmg);
+        return false;
     }
+    Map* map = creature->GetMap();
+    ObjectGuid guid = creature->GetGUID();
+    NormalizeGeneratedCombatActor(creature);
+    creature->RemoveAllAuras();
+    creature = map->GetCreature(guid);
+    if (!creature)
+        return false;
 
-    if (baseStats && baseStats->BaseArmor > 0)
-        creature->SetArmor(baseStats->BaseArmor);
-
+    if (!ChooseGeneratedDisplay(creature, *session, visualSeed ? visualSeed : creature->GetEntry()))
+    {
+        creature->DespawnOrUnsummon(1ms);
+        return false;
+    }
+    uint8 level = session->EffectiveLevel;
+    creature->SetLevel(level);
+    auto stats = GetBaseStatsForLevel(creature->GetCreatureTemplate()->unit_class, level);
+    uint32 health = uint32(std::clamp<double>((stats ? float(stats->BaseHP) : 100.0f * level)
+        * CalculateHealthMultiplier(session), 1, UINT32_MAX));
+    SetGeneratedVitalStats(creature, health, stats ? stats->BaseArmor : 0);
+    float baseDamage = stats ? (stats->BaseDamage + float(stats->AttackPower) / 14) * 2 : float(level);
+    float damage = std::max(1.0f, baseDamage * CalculateDamageMultiplier(session));
+    SetGeneratedWeaponDamage(creature, damage, damage * 1.15f);
     for (uint8 school = SPELL_SCHOOL_HOLY; school < MAX_SPELL_SCHOOL; ++school)
         creature->SetResistance(SpellSchools(school), 0);
 
-    RegisterOwnedCreature(creature->GetGUID(), targetLevel, hp, session->InstanceId);
-    FitGeneratedCreature(creature, false);
+    RegisterOwnedCreature(guid, level, health, session->InstanceId);
+    if (!FitGeneratedCreature(creature, false))
+    {
+        ForgetOwnedCreature(guid, session->InstanceId);
+        creature->DespawnOrUnsummon(1ms);
+        return false;
+    }
+    _instanceCreatureGuids[session->InstanceId].push_back(guid);
+    return true;
 }
 
 // Cooldowns
@@ -3115,16 +2942,21 @@ bool DungeonMasterMgr::IsOnCooldown(ObjectGuid g) const
         && GameTime::GetGameTime().count() < static_cast<time_t>(it->second);
 }
 
-void DungeonMasterMgr::SetCooldown(ObjectGuid g)
+void DungeonMasterMgr::SetCooldown(ObjectGuid g, std::optional<uint32> seconds)
 {
     std::lock_guard<std::mutex> lock(_cooldownMutex);
-    _cooldowns[g] = GameTime::GetGameTime().count() + sDMConfig->GetCooldownMinutes() * 60;
+    _cooldowns[g] = GameTime::GetGameTime().count() + seconds.value_or(sDMConfig->GetCooldownMinutes() * MINUTE);
+    if (RewardServiceReady())
+        CharacterDatabase.Execute("INSERT INTO dm_cooldowns (guid,expires_at) VALUES ({},{}) "
+            "ON DUPLICATE KEY UPDATE expires_at=VALUES(expires_at)", g.GetCounter(), _cooldowns[g]);
 }
 
 void DungeonMasterMgr::ClearCooldown(ObjectGuid g)
 {
     std::lock_guard<std::mutex> lock(_cooldownMutex);
     _cooldowns.erase(g);
+    if (RewardServiceReady())
+        CharacterDatabase.Execute("DELETE FROM dm_cooldowns WHERE guid={}", g.GetCounter());
 }
 
 uint32 DungeonMasterMgr::GetRemainingCooldown(ObjectGuid g) const
@@ -3264,11 +3096,9 @@ void DungeonMasterMgr::SaveLeaderboardEntry(const Session& session)
     uint8 partySize = static_cast<uint8>(session.Players.size());
 
     // Aggregate kills/deaths across all participants
-    uint32 totalMobs = 0, totalBosses = 0, totalDeaths = 0;
+    uint32 totalMobs = session.MobsKilled, totalBosses = session.BossesKilled, totalDeaths = 0;
     for (const auto& pd : session.Players)
     {
-        totalMobs   += pd.MobsKilled;
-        totalBosses += pd.BossesKilled;
         totalDeaths += pd.Deaths;
     }
 
@@ -3379,14 +3209,11 @@ float DungeonMasterMgr::CalculateHealthMultiplier(const Session* s) const
     if (s->ExpeditionRun)
         return Expedition::HealthMultiplier(s->RunProfile, s->RunSnapshot);
 
-    const DifficultyTier* d = sDMConfig->GetDifficulty(s->DifficultyId);
-    if (!d) return 1.0f;
-
-    float base = d->HealthMultiplier;
+    float base = s->RunProfile.HealthMultiplier;
     uint32 n   = s->Players.size();
     float mult;
-    if (n <= 1) mult = base * sDMConfig->GetSoloMultiplier();
-    else        mult = base * (1.0f + (n - 1) * sDMConfig->GetPerPlayerHealthMult());
+    if (n <= 1) mult = base * s->Rules.SoloMultiplier;
+    else        mult = base * (1.0f + (n - 1) * s->Rules.PerPlayerHealth);
 
     // Roguelike tier scaling
     if (s->RoguelikeRunId != 0)
@@ -3401,14 +3228,11 @@ float DungeonMasterMgr::CalculateDamageMultiplier(const Session* s) const
     if (s->ExpeditionRun)
         return Expedition::DamageMultiplier(s->RunProfile, s->RunSnapshot);
 
-    const DifficultyTier* d = sDMConfig->GetDifficulty(s->DifficultyId);
-    if (!d) return 1.0f;
-
-    float base = d->DamageMultiplier;
+    float base = s->RunProfile.DamageMultiplier;
     uint32 n   = s->Players.size();
     float mult;
-    if (n <= 1) mult = base * sDMConfig->GetSoloMultiplier();
-    else        mult = base * (1.0f + (n - 1) * sDMConfig->GetPerPlayerDamageMult());
+    if (n <= 1) mult = base * s->Rules.SoloMultiplier;
+    else        mult = base * (1.0f + (n - 1) * s->Rules.PerPlayerDamage);
 
     // Roguelike tier scaling
     if (s->RoguelikeRunId != 0)
@@ -3511,39 +3335,15 @@ float DungeonMasterMgr::GetSessionCreatureDamageScale(
 
     uint8 templateLevel = creature->GetCreatureTemplate()->maxlevel;
 
-    // If session level >= template level, boss is upscaled — no reduction needed.
-    if (targetLevel >= templateLevel)
-        return 1.0f;
-
-    // Use classlevelstats to get the proper damage ratio between levels.
     uint8 unitClass = creature->GetCreatureTemplate()->unit_class;
-    const ClassLevelStatEntry* targetStats   = GetBaseStatsForLevel(unitClass, targetLevel);
-    const ClassLevelStatEntry* templateStats = GetBaseStatsForLevel(unitClass, templateLevel);
-
-    float scale;
-    if (targetStats && templateStats && templateStats->BaseDamage > 1.0f)
-    {
-        scale = targetStats->BaseDamage / templateStats->BaseDamage;
-    }
-    else
-    {
-        // Fallback: level ratio squared (spell damage scales ~quadratically)
-        float lvlRatio = static_cast<float>(targetLevel) / static_cast<float>(templateLevel);
-        scale = lvlRatio * lvlRatio;
-    }
-
-    // Apply solo/party multiplier so boss spells feel consistent with melee
-    uint32 n = session.Players.size();
-    if (n <= 1)
-        scale *= sDMConfig->GetSoloMultiplier();
-
-    // Clamp: never fully negate, never amplify
-    scale = std::max(0.03f, std::min(1.0f, scale));
-
-    LOG_DEBUG("module", "DungeonMaster: Boss spell damage scale for session {} — "
-        "targetLvl={}, templateLvl={}, scale={:.3f}",
-        session.SessionId, targetLevel, templateLevel, scale);
-
+    auto targetStats = GetBaseStatsForLevel(unitClass, targetLevel);
+    auto templateStats = GetBaseStatsForLevel(unitClass, templateLevel);
+    // Phased mechanics already use the normalized generated weapon/stat budget.
+    // Reapplying borrowed template level or solo scaling would reduce them twice.
+    float scale = Expedition::SpellTemplateAdjustment(IsExpeditionInstance(session.InstanceId),
+        targetLevel, templateLevel, targetStats ? targetStats->BaseDamage : 0,
+        templateStats ? templateStats->BaseDamage : 0,
+        session.Players.size() <= 1 ? session.Rules.SoloMultiplier : 1);
     return scale;
 }
 
@@ -3598,6 +3398,34 @@ void DungeonMasterMgr::Update(uint32 diff)
 
         for (auto& [sid, session] : _activeSessions)
         {
+            if (session.PendingRewardEvents && (session.State == SessionState::Completed || session.EndAfterRewards))
+                continue;
+
+            if (session.EndAfterLoot)
+            {
+                if (GameTime::GetGameTime().count() - session.EndAfterLootAt >= 90)
+                    ResolveLootRollTimeout(session);
+
+                if (!HasPendingLootRolls(session))
+                {
+                    bool success = session.EndAfterLootSuccess;
+                    session.EndAfterLoot = false;
+                    session.State = success ? SessionState::Completed : SessionState::Abandoned;
+                    toEnd.emplace_back(sid, success);
+                }
+                continue;
+            }
+            if (IsExpeditionInstance(session.InstanceId) && session.OriginalGroupGuid)
+                for (auto& participant : session.Players)
+                    if (Player* member = ObjectAccessor::FindPlayer(participant.PlayerGuid))
+                    {
+                        Group* group = member->GetGroup();
+                        if (!group || group->GetGUID() != session.OriginalGroupGuid)
+                            participant.ReturnAllowed = false;
+                        else if (session.HasPlayer(group->GetLeaderGUID()))
+                            session.LeaderGuid = group->GetLeaderGUID();
+                    }
+
             // ---- Poll creature deaths ----
             if (session.IsActive())
             {
@@ -3605,7 +3433,7 @@ void DungeonMasterMgr::Update(uint32 diff)
                 for (const auto& pd : session.Players)
                 {
                     Player* p = ObjectAccessor::FindPlayer(pd.PlayerGuid);
-                    if (p && p->GetMapId() == session.MapId) { ref = p; break; }
+                    if (p && Expedition::SameInstance(session.MapId, session.InstanceId, p->GetMapId(), p->GetInstanceId())) { ref = p; break; }
                 }
 
                 if (ref)
@@ -3651,7 +3479,7 @@ void DungeonMasterMgr::Update(uint32 diff)
                                 char buf[256];
                                 snprintf(buf, sizeof(buf),
                                     "|cFF00FF00[Dungeon Master]|r |cFFFFFFFF%u|r enemies and "
-                                    "|cFFFFFFFF%u|r boss(es) spawned. Creature levels: "
+                                    "|cFFFFFFFF%u|r boss(es) planned. Creature levels: "
                                     "|cFFFFFFFF%u-%u|r. Good luck!",
                                     session.TotalMobs, session.TotalBosses,
                                     session.LevelBandMin, session.LevelBandMax);
@@ -3667,168 +3495,28 @@ void DungeonMasterMgr::Update(uint32 diff)
                     for (const auto& sc : session.SpawnedCreatures)
                         ourGuids.insert(sc.Guid);
 
-                    for (auto& sc : session.SpawnedCreatures)
+                    for (auto& actor : session.SpawnedCreatures)
                     {
-                        if (sc.IsDead && sc.LootFilled && sc.KillCredited)
-                            continue;   // fully processed
-                        Creature* c = ObjectAccessor::GetCreature(*ref, sc.Guid);
-                        if (!c || !c->IsAlive())
+                        if (actor.IsDead && actor.LootFilled && actor.KillCredited)
+                            continue;
+
+                        Creature* creature = ref->GetMap()->GetCreature(actor.Guid);
+                        if (!creature)
                         {
-                            sc.IsDead = true;
-
-                            if (!sc.LootFilled && c)
-                            {
-                                sc.LootFilled = true;
-                                FillCreatureLoot(c, &session, sc.IsBoss);
-                            }
-
-                            if (!sc.KillCredited)
-                            {
-                                sc.KillCredited = true;
-                                GiveKillXP(&session, sc.IsBoss, sc.IsElite);
-
-                                if (sc.IsBoss)
-                                {
-                                    PendingPhaseCheck ppc;
-                                    if (c)
-                                        ppc.DeathPos = { c->GetPositionX(), c->GetPositionY(),
-                                                         c->GetPositionZ(), c->GetOrientation() };
-                                    ppc.DeathTime = GameTime::GetGameTime().count();
-                                    ppc.OrigEntry = sc.Entry;
-                                    ppc.Resolved  = false;
-                                    session.PendingPhaseChecks.push_back(ppc);
-                                }
-                                else
-                                {
-                                    ++session.MobsKilled;
-                                    for (auto& pd : session.Players)
-                                        ++pd.MobsKilled;
-                                }
-                            }
+                            if (actor.Life == Expedition::ActorLife::Alive)
+                                actor.Life = Expedition::ActorLife::Unloaded;
+                            continue;
                         }
+                        if (creature->IsAlive())
+                        {
+                            if (actor.Life == Expedition::ActorLife::Unloaded)
+                                actor.Life = Expedition::ActorLife::Alive;
+                            continue;
+                        }
+                        HandleCreatureDeath(creature, &session);
                     }
 
-                    // ---- Multi-phase boss resolution ----
-                    // After 5 seconds, check if new creatures spawned near the boss death location.
-                    // If found, promote them to boss status. If not, confirm the boss kill.
-                    uint64 nowTime = GameTime::GetGameTime().count();
-                    for (auto& ppc : session.PendingPhaseChecks)
-                    {
-                        if (ppc.Resolved) continue;
-                        if (nowTime - ppc.DeathTime < 5) continue;  // Wait 5 seconds for phase transitions
-
-                        ppc.Resolved = true;
-
-                        // Scan for new non-tracked creatures near the boss death position
-                        bool phaseCreatureFound = false;
-                        Map* scanMap = ref->GetMap();
-                        if (scanMap && scanMap->IsDungeon() && ppc.DeathPos.GetPositionX() != 0.0f)
-                        {
-                            std::list<Creature*> nearby;
-                            ref->GetCreatureListWithEntryInGrid(nearby, 0, 5000.0f);
-
-                            for (Creature* nc : nearby)
-                            {
-                                if (!nc || !nc->IsAlive() || nc->IsPet() || nc->IsGuardian())
-                                    continue;
-                                if (nc->GetEntry() == sDMConfig->GetNpcEntry())
-                                    continue;
-                                if (ourGuids.count(nc->GetGUID()) > 0)
-                                    continue;  // Already tracked
-
-                                // Check distance from boss death position (within 40 yards)
-                                float dx = nc->GetPositionX() - ppc.DeathPos.GetPositionX();
-                                float dy = nc->GetPositionY() - ppc.DeathPos.GetPositionY();
-                                float dz = nc->GetPositionZ() - ppc.DeathPos.GetPositionZ();
-                                float dist = std::sqrt(dx*dx + dy*dy + dz*dz);
-
-                                if (dist > 40.0f) continue;
-
-                                // Check if it's an elite/boss creature (likely phase 2)
-                                const CreatureTemplate* tmpl = nc->GetCreatureTemplate();
-                                if (!tmpl || (tmpl->rank != 1 && tmpl->rank != 2 && tmpl->rank != 4))
-                                    continue;
-
-                                // Promote to boss creature
-                                LOG_INFO("module", "DungeonMaster: Phase creature detected! '{}' (entry {}) "
-                                    "spawned {:.1f} yds from boss death location — promoting to boss",
-                                    nc->GetName(), nc->GetEntry(), dist);
-
-                                nc->SetFaction(14);
-                                nc->SetReactState(REACT_AGGRESSIVE);
-                                nc->RemoveFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NON_ATTACKABLE | UNIT_FLAG_IMMUNE_TO_PC
-                                                                | UNIT_FLAG_IMMUNE_TO_NPC | UNIT_FLAG_PACIFIED);
-                                nc->SetImmuneToPC(false);
-                                nc->SetImmuneToNPC(false);
-
-                                SpawnedCreature nsc;
-                                nsc.Guid = nc->GetGUID();
-                                nsc.Entry = nc->GetEntry();
-                                nsc.IsElite = true;
-                                nsc.IsBoss = true;
-                                session.SpawnedCreatures.push_back(nsc);
-                                ourGuids.insert(nc->GetGUID());
-
-                                // Track the GUID for cleanup
-                                auto& gl = _instanceCreatureGuids[session.InstanceId];
-                                gl.push_back(nc->GetGUID());
-
-                                phaseCreatureFound = true;
-
-                                for (const auto& pd3 : session.Players)
-                                    if (Player* p3 = ObjectAccessor::FindPlayer(pd3.PlayerGuid))
-                                        if (p3->GetSession())
-                                            ChatHandler(p3->GetSession()).SendSysMessage(
-                                                "|cFFFF8000[Dungeon Master]|r The boss enters a new phase!");
-                                break;  // Only promote one phase creature per check
-                            }
-                        }
-
-                        if (!phaseCreatureFound)
-                        {
-                            // No phase creature found — confirm the boss kill
-                            ++session.BossesKilled;
-                            for (auto& pd : session.Players)
-                                ++pd.BossesKilled;
-
-                            LOG_INFO("module", "DungeonMaster: Boss kill confirmed (entry {}) — progress: {}/{}",
-                                ppc.OrigEntry, session.BossesKilled, session.TotalBosses);
-                            HandleBossDeath(&session);
-
-                            // Check completion
-                            if (session.IsActive() && session.TotalBosses > 0
-                                && session.BossesKilled >= session.TotalBosses)
-                            {
-                                session.State   = SessionState::Completed;
-                                session.EndTime = GameTime::GetGameTime().count();
-
-                                uint32 delay = (session.RoguelikeRunId != 0)
-                                    ? sDMConfig->GetRoguelikeTransitionDelay()
-                                    : sDMConfig->GetCompletionTeleportDelay();
-
-                                for (const auto& pd2 : session.Players)
-                                    if (Player* p = ObjectAccessor::FindPlayer(pd2.PlayerGuid))
-                                        if (p->GetSession())
-                                        {
-                                            char buf[256];
-                                            snprintf(buf, sizeof(buf),
-                                                "|cFF00FF00[Dungeon Master]|r %s "
-                                                "Rewards in |cFFFFFFFF%u|r seconds...",
-                                                session.RoguelikeRunId != 0
-                                                    ? "Floor cleared!" : "Dungeon complete!",
-                                                delay);
-                                            ChatHandler(p->GetSession()).SendSysMessage(buf);
-                                        }
-                                break;
-                            }
-                        }
-                    }
-
-                    // Clean up resolved phase checks
-                    session.PendingPhaseChecks.erase(
-                        std::remove_if(session.PendingPhaseChecks.begin(), session.PendingPhaseChecks.end(),
-                            [](const PendingPhaseCheck& p) { return p.Resolved; }),
-                        session.PendingPhaseChecks.end());
+                    ActivatePlannedActors(session, ref->GetMap()->ToInstanceMap());
 
                     // ---- Sweep for stray creatures (script-spawned, respawned) ----
                     Map* m = ref->GetMap();
@@ -3847,6 +3535,7 @@ void DungeonMasterMgr::Update(uint32 diff)
                             Creature* stray = pair.second;
                             if (stray && stray->IsInWorld() && stray->IsAlive()
                                 && stray->GetEntry() != npcEntry
+                                && !Expedition::IsEnvironmentHelper(session.MapId, stray->GetEntry())
                                 && !stray->IsPet() && !stray->IsGuardian() && !stray->IsTotem()
                                 && ourGuids.count(stray->GetGUID()) == 0)
                             {
@@ -3863,12 +3552,12 @@ void DungeonMasterMgr::Update(uint32 diff)
                 }
 
                 // ---- Auto-rez when out of combat ----
-                if (session.IsActive() && !session.IsGroupInCombat())
+                if (session.IsActive() && session.Rules.RespawnAtStart && !session.IsGroupInCombat())
                 {
                     for (const auto& pd : session.Players)
                     {
                         Player* p = ObjectAccessor::FindPlayer(pd.PlayerGuid);
-                        if (p && !p->IsAlive() && p->GetMapId() == session.MapId)
+                        if (p && !p->IsAlive() && Expedition::SameInstance(session.MapId, session.InstanceId, p->GetMapId(), p->GetInstanceId()))
                         {
                             p->RemoveFlag(PLAYER_FIELD_BYTES, PLAYER_FIELD_BYTE_NO_RELEASE_WINDOW);
                             p->ResurrectPlayer(1.0f);
@@ -3905,9 +3594,10 @@ void DungeonMasterMgr::Update(uint32 diff)
             if (session.State == SessionState::Completed)
             {
                 uint32 delay = (session.RoguelikeRunId != 0)
-                    ? sDMConfig->GetRoguelikeTransitionDelay()
-                    : sDMConfig->GetCompletionTeleportDelay();
-                uint64 elapsed = GameTime::GetGameTime().count() - session.EndTime;
+                    ? session.Rules.RogueTransitionDelaySeconds
+                    : session.Rules.CompletionDelaySeconds;
+                uint64 elapsed = GameTime::GetGameTime().count()
+                    - (session.CompletionConfirmedAt ? session.CompletionConfirmedAt : session.EndTime);
 
                 // ---- Roguelike countdown announcements ----
                 if (session.RoguelikeRunId != 0 && elapsed < delay)
@@ -3931,7 +3621,11 @@ void DungeonMasterMgr::Update(uint32 diff)
                     }
                 }
 
-                if (elapsed >= delay)
+                if (elapsed >= std::max<uint32>(delay, 90) && HasPendingLootRolls(session))
+                    ResolveLootRollTimeout(session);
+
+                bool pendingRoll = HasPendingLootRolls(session);
+                if (elapsed >= delay && !pendingRoll)
                 {
                     if (session.RoguelikeRunId != 0)
                         roguelikeCompleted.push_back({session.RoguelikeRunId, sid});
@@ -3962,9 +3656,9 @@ void DungeonMasterMgr::Update(uint32 diff)
             {
                 bool anyone = false;
                 for (auto const& pd : session.Players)
-                    if (Player* p = ObjectAccessor::FindPlayer(pd.PlayerGuid); p && p->IsInWorld()
-                        && (session.ExpeditionRun ? Expedition::SameInstance(session.MapId, session.InstanceId,
-                            p->GetMapId(), p->GetInstanceId()) : p->GetMapId() == session.MapId))
+                    if (Player* p = ObjectAccessor::FindPlayer(pd.PlayerGuid); p
+                        && Expedition::KeepsRunPresent({p->GetMapId(), p->GetInstanceId(), p->IsInWorld(),
+                            pd.IsBot, pd.ReturnAllowed}, session.MapId, session.InstanceId))
                         anyone = true;
 
                 uint64 now = GameTime::GetGameTime().count();
@@ -3973,8 +3667,8 @@ void DungeonMasterMgr::Update(uint32 diff)
                 else if (!session.EmptySince)
                     session.EmptySince = now;
 
-                if (!anyone && (!session.ExpeditionRun || Expedition::EmptyRunExpired(
-                    now, session.EmptySince, GetExpeditionSettings().EmptyGraceSeconds)))
+                if (!anyone && Expedition::EmptyRunExpired(
+                    now, session.EmptySince, session.Rules.EmptyGraceSeconds))
                 {
                     session.State = SessionState::Abandoned;
                     toEnd.emplace_back(sid, false);
@@ -4005,7 +3699,8 @@ std::string DungeonMasterMgr::GetSessionStatusString(const Session* s) const
     static const char* names[] = { "None","Preparing","InProgress","BossPhase","Completed","Failed","Abandoned" };
     char buf[256];
     snprintf(buf, sizeof(buf), "Session %u — %s, Mobs %u/%u, Bosses %u/%u, Band %u-%u",
-        s->SessionId, names[static_cast<int>(s->State)],
+        s->SessionId, s->PendingRewardEvents ? "Saving rewards"
+            : s->EndAfterLoot ? "Ending (loot rolls)" : names[static_cast<int>(s->State)],
         s->MobsKilled, s->TotalMobs, s->BossesKilled, s->TotalBosses,
         s->LevelBandMin, s->LevelBandMax);
     return buf;
