@@ -1,6 +1,6 @@
 # DM map support matrix
 
-Adapted means an implemented candidate layout with the required static route contract, not full client/server combat certification. Researched-only maps and wings are never selected automatically. Eight previously eligible maps were closed after offline route QA could not prove their required generated-group transitions.
+Adapted means an implemented candidate layout with the required static route contract, not full client/server combat certification. Researched-only maps and wings are never selected automatically. Nine previously eligible maps were closed after offline route/floor QA could not prove their required generated-group or swimming transitions.
 
 | Map | Name | Profile | Eligible layouts / listed layouts | Arenas in listed layouts | Remaining contract |
 |---:|---|---|---:|---:|---|
@@ -25,7 +25,7 @@ Adapted means an implemented candidate layout with the required static route con
 | 289 | Scholomance | SourceProfiled | 0 / 1 | 13 | Kirtonos event/perch route is disconnected in offline navigation; a verified grounded event-arena route is required. |
 | 309 | Zul&#x27;Gurub | SourceProfiled | 0 / 1 | 10 | Summoning tools and special optional event arenas require dedicated interaction adapters. Missing verified event anchors: High Priestess Arlokk. |
 | 329 | Stratholme | SourceProfiled | 0 / 1 | 13 | Live/undead entrance layouts and gauntlet gates require separate source-backed layouts. Missing verified event anchors: Balnazzar, Ramnstein the Gorger. |
-| 349 | Maraudon | Adapted | 1 / 1 | 8 | Source-backed ground arenas and reviewed door/device adapter. Every generated run still requires geometry/route proof. |
+| 349 | Maraudon | SourceProfiled | 0 / 1 | 8 | Rotgrip is a submerged swimming encounter: source Z is 6.73m above the verified floor and access requires water navigation. A verified generated swimming/shore arena adapter is required. |
 | 389 | Ragefire Chasm | Adapted | 1 / 1 | 4 | Source-backed ground arenas and reviewed door/device adapter. Every generated run still requires geometry/route proof. |
 | 409 | Molten Core | Adapted | 1 / 1 | 10 | Source-backed ground arenas and reviewed door/device adapter. Every generated run still requires geometry/route proof. |
 | 429 | Dire Maul | Adapted | 2 / 3 | 16 | Source-backed ground arenas and reviewed door/device adapter. Every generated run still requires geometry/route proof. |
@@ -82,7 +82,7 @@ Adapted means an implemented candidate layout with the required static route con
 | 668 | Halls of Reflection | SourceProfiled | 0 / 1 | 3 | Escape escort, ice walls and timed waves require a dedicated event adapter. |
 | 724 | The Ruby Sanctum | SourceProfiled | 0 / 1 | 4 | Halion phase portals and separate combat planes require an instance-plane adapter. |
 
-Implementation totals:77 profiles; 38 adapted map profiles, 42 eligible connected layouts, 36 researched-only map profiles and3 excluded development maps.
+Implementation totals:77 profiles; 37 adapted map profiles, 41 eligible connected layouts, 37 researched-only map profiles and3 excluded development maps.
 
 See [ground and route validation](DM-ground-route-validation.md) for asset, endpoint, ordinary walking/swimming and native transition evidence. Deadmines7, MoltenCore10 and Naxxramas15 remain complete profiles. Naxx uses canonical encounter-state slots independently of its four physical wing routes; the Sapphiron hub transfer remains an explicit native teleport.
 

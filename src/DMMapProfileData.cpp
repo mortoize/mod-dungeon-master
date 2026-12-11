@@ -739,8 +739,8 @@ std::vector<MapProfile> BuildMapProfiles()
         MapProfile profile;
         profile.MapId = 349;
         profile.Name = "Maraudon";
-        profile.Status = MapSupport::Adapted;
-        profile.Reason = "Source-backed ground arenas and reviewed door/device adapter. Every generated run still requires geometry/route proof.";
+        profile.Status = MapSupport::SourceProfiled;
+        profile.Reason = "Rotgrip is a submerged swimming encounter: source Z is 6.73m above the verified floor and access requires water navigation. A verified generated swimming/shore arena adapter is required.";
         profile.Source = "src/server/scripts/Kalimdor/Maraudon/instance_maraudon.cpp";
         {
             MapLayout layout;
@@ -752,8 +752,8 @@ std::vector<MapProfile> BuildMapProfiles()
             layout.EntranceZ = -43.43f;
             layout.EntranceO = 0.31f;
             layout.EntranceSource = "world.areatrigger_teleport(ID=3133)";
-            layout.Status = MapSupport::Adapted;
-            layout.Reason = "";
+            layout.Status = MapSupport::SourceProfiled;
+            layout.Reason = "Rotgrip is a submerged swimming encounter: source Z is 6.73m above the verified floor and access requires water navigation. A verified generated swimming/shore arena adapter is required.";
             layout.Encounters.push_back({422, 13282, "Noxxion", 1130.4f, -191.342f, -80.0014f, 4.64258f, "world.creature(map=349,id=13282)", false, {}, {}});
             layout.Encounters.push_back({423, 12258, "Razorlash", 978.887f, -10.152f, -62.5035f, 4.60767f, "world.creature(map=349,id=12258)", false, {}, {}});
             layout.Encounters.push_back({424, 12236, "Lord Vyletongue", 748.874f, -219.647f, -47.6926f, 3.1765f, "world.creature(map=349,id=12236)", false, {}, {}});
@@ -1480,7 +1480,7 @@ std::vector<MapProfile> BuildMapProfiles()
             layout.Encounters.push_back({504, 17976, "Commander Sarannis", 150.964f, 296.034f, -4.56771f, 2.35736f, "world.creature(map=553,id=17976)", false, {}, {}});
             layout.Encounters.push_back({506, 17975, "High Botanist Freywinn", 116.326f, 455.57f, -4.9414f, 3.38594f, "world.creature(map=553,id=17975)", false, {}, {}});
             layout.Encounters.push_back({508, 17978, "Thorngrin the Tender", 4.9486f, 596.578f, -15.0783f, 4.69494f, "world.creature(map=553,id=17978)", false, {}, {}});
-            layout.Encounters.push_back({510, 17980, "Laj", -204.125f, 391.249f, -11.1943f, 0.0174533f, "world.creature(map=553,id=17980)", false, {}, {}});
+            layout.Encounters.push_back({510, 17980, "Laj", -204.125f, 391.249f, -14.13185f, 0.0174533f, "world.creature(map=553,id=17980) grounded on local VMAP Tk_Atrium.wmo floor", false, {}, {}});
             layout.Encounters.push_back({512, 17977, "Warp Splinter", 63.8407f, 391.882f, -27.8938f, 3.21141f, "world.creature(map=553,id=17977)", false, {}, {}});
             profile.Layouts.push_back(std::move(layout));
         }
@@ -2242,7 +2242,7 @@ std::vector<MapProfile> BuildMapProfiles()
             layout.Encounters.push_back({386, 29573, "Drakkari Colossus", 1672.96f, 743.488f, 143.338f, 3.12414f, "world.creature(map=604,id=29307)", true, {}, {}});
             layout.Encounters.push_back({388, 29305, "Moorabi", 1772.47f, 809.537f, 129.3f, 4.72984f, "world.creature(map=604,id=29305)", false, {}, {}});
             layout.Encounters.push_back({390, 29306, "Gal'darah", 1914.75f, 743.654f, 136.579f, 0.017453f, "world.creature(map=604,id=29306)", false, {}, {}});
-            layout.Encounters.push_back({1029932, 29932, "Eck the Ferocious", 1624.7f, 891.43f, 95.08f, 1.2f, "instance_gundrak.cpp:211", true, {388}, {}});
+            layout.Encounters.push_back({1029932, 29932, "Eck the Ferocious", 1642.712f, 934.646f, 107.205f, 0.767f, "boss_eck.cpp:EckHomePosition (native combat arena after intro)", true, {388}, {}});
             profile.Layouts.push_back(std::move(layout));
         }
         profile.Gates.push_back({192632, GateKind::Passage, {388}, {}, "src/server/scripts/Northrend/Gundrak/instance_gundrak.cpp:26"});

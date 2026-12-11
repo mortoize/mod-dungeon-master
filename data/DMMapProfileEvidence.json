@@ -3196,15 +3196,17 @@
             -458.31,
             -43.43,
             0.31
-          ]
+          ],
+          "status": "SourceProfiled",
+          "reason": "Rotgrip is a submerged swimming encounter: source Z is 6.73m above the verified floor and access requires water navigation. A verified generated swimming/shore arena adapter is required."
         }
       ],
       "gates": [],
       "interactions": [],
       "helpers": [],
       "utility": [],
-      "status": "Adapted",
-      "reason": "Source-backed ground arenas and reviewed door/device adapter. Every generated run still requires geometry/route proof."
+      "status": "SourceProfiled",
+      "reason": "Rotgrip is a submerged swimming encounter: source Z is 6.73m above the verified floor and access requires water navigation. A verified generated swimming/shore arena adapter is required."
     },
     {
       "id": 389,
@@ -6114,12 +6116,13 @@
               "xyz": [
                 -204.125,
                 391.249,
-                -11.1943,
+                -14.13185,
                 0.0174533
               ],
-              "source": "world.creature(map=553,id=17980)",
+              "source": "world.creature(map=553,id=17980) grounded on local VMAP Tk_Atrium.wmo floor",
               "event": false,
-              "prerequisites": []
+              "prerequisites": [],
+              "ground_audit": "Source root is 2.94m above collision floor. Grounded arena has complete37/32-poly paths from Thorngrin and to Warp Splinter."
             },
             {
               "id": 512,
@@ -9057,16 +9060,17 @@
               "entry": 29932,
               "name": "Eck the Ferocious",
               "xyz": [
-                1624.7,
-                891.43,
-                95.08,
-                1.2
+                1642.712,
+                934.646,
+                107.205,
+                0.767
               ],
-              "source": "instance_gundrak.cpp:211",
+              "source": "boss_eck.cpp:EckHomePosition (native combat arena after intro)",
               "event": true,
               "prerequisites": [
                 388
-              ]
+              ],
+              "ground_audit": "Native spawn95.08 is an intro point. Home floor107.205532 and Moorabi-to-home35-poly bot-safe ground/water path252.094m verified; GalDarah bridge is a separate native device edge."
             }
           ],
           "entrance": [

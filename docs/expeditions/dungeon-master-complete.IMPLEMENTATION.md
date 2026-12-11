@@ -4,11 +4,11 @@ Scope: `mortoize/mod-dungeon-master`, `feature/random-expeditions`, with the nec
 No production Monster changes or upstream PR are included. This inventory records all R01–R40 individually.
 “Implemented” describes source behavior; it does not replace the canonical runtime/client acceptance matrix.
 
-Pure module policy run: **54/54 passed** (24 expedition +13 run +7 encounter +9 map +1 environment tests), with
-`clang++ --coverage -std=c++20 -Wall -Wextra -Werror` and installed GoogleTest. Full image builds,
-The selected policy binary includes DMGroundAnchor's one prison-device test. It excludes two existing core-dependent
-DMBossSpawnQueryTest cases; the full core unit_tests inventory therefore contains56 DM cases. CTest, database and
-isolated server checks are coordinated in the parent work log; final full-suite checks are pending.
+Pure module policy run: **56/56 passed** (25 expedition +13 run +7 encounter +9 map +2 environment tests), with
+`clang++ --coverage -std=c++20 -Wall -Wextra -Werror` and installed GoogleTest. The selected binary includes both
+DMGroundAnchor regressions. It excludes two existing core-dependent DMBossSpawnQueryTest cases; the full core
+unit_tests inventory therefore contains58 DM cases. Full image builds, CTest, database and isolated server checks
+are coordinated in the parent work log; final full-suite checks are pending.
 
 | ID | Implemented behavior | Source | Evidence / remaining acceptance |
 |---|---|---|---|
@@ -26,7 +26,7 @@ isolated server checks are coordinated in the parent work log; final full-suite 
 | R12 | One authoritative InstanceScript encounter state read by environment director; real death advances once. | SetGeneratedEncounterState, HandleCreatureDeath | Pure graph/event tests pass; duplicate death/reset server checks pending. |
 | R13 | Source-native full rosters, including Deadmines7/MC10/Naxx15; no 1/2/3 mode cap. | DMMapProfileData, PopulateDungeon | Source/data tests pass; three complete-map server traversals pending. |
 | R14 | Native roster default, validated optional min/max connected prefixes; Naxx keeps canonical15. | SelectEncounterAnchors, StartDungeon | Static graph/count plus required boss geometry are rejected before teleport; trash remains staged. |
-| R15 | All77 maps researched:38 Adapted,36 SourceProfiled,3 Excluded; per-layout status and reasons. | DMMapProfileEvidence.json, support matrix | Adapted means implemented, not runtime-certified. Research-only complex layouts remain fail-closed. |
+| R15 | All77 maps researched:37 Adapted,37 SourceProfiled,3 Excluded; per-layout status and reasons. | DMMapProfileEvidence.json, support matrix | Adapted means implemented, not runtime-certified. Research-only complex layouts remain fail-closed. |
 | R16 | Explicit event-arena anchors; Scarlet Monastery four layouts and Dire Maul separate wings. | DMMapProfileData, MapLayout | Pure entrance/layout tests pass; Dire Maul West remains researched-only. |
 | R17 | Seeded1–3 total phases, unique decreasing HP thresholds, configured window/gap, monotonic advancement. | GenerateEncounterPlan, PhaseState | Seven encounter policy tests pass; forced1/2/3 server combat pending. |
 | R18 | Different loadouts/target styles, grace/action spacing and burst-safe transitions without HP lock. | PhasedEncounterAI | Pure timing tests pass; burst/cast/evade runtime matrix pending. |
@@ -50,13 +50,13 @@ isolated server checks are coordinated in the parent work log; final full-suite 
 | R36 | Versioned journal, active-run restart abort, orphan temporary bind recovery, pending reward replay. | InitializeRewardService, RecoverOrphanedExpeditionBinds | Combat continuation intentionally unsupported; real restart recovery pending. |
 | R37 | Bounded near-player actor activation, far idle unload, bounded hazard/worker batches and empty grace. | ActivatePlannedActors, reward worker, PhasedEncounterAI | No missing-pointer death/5000 elite sweep; large-map/leak/tick measurements pending. |
 | R38 | Additive module migrations; no base SQL/NPC coordinate reset; Playerbot-core APIs; own fork, no PR. | Module SQL updates, parent release workflow | Parent owns final clean build, pinned commits, fork pushes and release evidence; Monster untouched this round. |
-| R39 | Per-nine-profile80 rules:Party47241/Raid49426; boss/completion amounts, bot/min-level gates, optional UTC cap. | EmblemRule, EarnEncounterRewards, dm_reward_budgets | Pure emblem boundary/default tests pass; actual currency/vendor and concurrent cap tests pending. |
+| R39 | Per-nine-profile80 rules:Party47241/Raid49426; boss/completion amounts, bot/min-level gates, optional UTC cap. | EmblemRule, EarnEncounterRewards, dm_reward_budgets | Pure emblem tests and isolated prepared-SQL duplicate/concurrent-cap/rollback cases pass; currency/vendor/client checks pending. |
 | R40 | Global minimum applies each human/bot on NPC/command/direct/legacy/Rogue entry with stricter profile gates. | AdmissionFailure, CreateSession, CollectExpeditionMembers | Pure exact-boundary/no-average-bypass tests pass; server entry-path matrix pending. |
 
 The complete source-backed map matrix and mechanic/native-binding audit are adjacent documents.
 No boss-add mechanic is currently approved: helper-dependent summon candidates remain adapter-required;
 the current public hazard helper is a passive visual, while environmental event waves are separate actors.
-The 38 adapted map profiles are eligible for per-run proof, not claims of complete client traversal.
+The 37 adapted map profiles are eligible for per-run proof, not claims of complete client traversal.
 
 Unfinished combat is safe-aborted on restart; checkpoint combat resume is a future policy. Required geometry
 failures abort rather than silently dropping a boss. The private map is created without player movement;
