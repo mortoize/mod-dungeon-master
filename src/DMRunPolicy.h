@@ -70,6 +70,8 @@ std::vector<uint32_t> BossTemplateOrder(std::vector<uint32_t> eligible, uint32_t
 uint32_t FirstPreparedBossTemplate(std::vector<uint32_t> const& order,
     std::function<bool(uint32_t)> const& prepare);
 
+bool ActorActivationAllowed(bool boss, uint32_t maximumActors, uint32_t activeActors, uint32_t pendingBosses);
+
 class EncounterCommitOrder
 {
 public:

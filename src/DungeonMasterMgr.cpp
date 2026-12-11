@@ -1695,6 +1695,11 @@ bool DungeonMasterMgr::TrySpawnPlannedActor(Session& session, SpawnedCreature& a
 void DungeonMasterMgr::ActivatePlannedActors(Session& session, InstanceMap* map)
 {
     uint32 active = 0;
+    uint32 pendingBosses = uint32(std::count_if(session.SpawnedCreatures.begin(), session.SpawnedCreatures.end(), [](auto const& actor)
+    {
+        return actor.IsBoss && !actor.IsDead && actor.Life != Expedition::ActorLife::DeadConfirmed
+            && actor.Life != Expedition::ActorLife::Cleanup && actor.Life != Expedition::ActorLife::Despawned;
+    }));
     for (auto& actor : session.SpawnedCreatures)
         if (Creature* creature = actor.Guid ? map->GetCreature(actor.Guid) : nullptr; creature && creature->IsAlive())
         {
@@ -1717,52 +1722,64 @@ void DungeonMasterMgr::ActivatePlannedActors(Session& session, InstanceMap* map)
                 actor.Guid.Clear();
             }
             else
-                ++active;
-        }
-
-    for (auto& actor : session.SpawnedCreatures)
-    {
-        if (active >= session.Rules.MaximumMobs)
-            break;
-
-        if (actor.Life != Expedition::ActorLife::Planned && actor.Life != Expedition::ActorLife::Unloaded)
-            continue;
-
-        if (GameTime::GetGameTime().count() < actor.NextActivationAttempt)
-            continue;
-
-        bool nearby = false;
-        for (auto const& participant : session.Players)
-            if (Player* player = ObjectAccessor::FindPlayer(participant.PlayerGuid); player && participant.ReturnAllowed
-                && Expedition::SameInstance(session.MapId, session.InstanceId, player->GetMapId(), player->GetInstanceId())
-                && player->GetPosition().GetExactDist(actor.SpawnPosition) < 120)
-                nearby = true;
-
-        if (!nearby)
-            continue;
-
-        if (actor.IsBoss && IsExpeditionInstance(session.InstanceId) && !CanActivateGeneratedEncounter(map, actor.EncounterId))
-            continue;
-
-        if (SpawnPlannedActor(session, actor, map))
-            ++active;
-        else if (actor.IsBoss)
-        {
-            // Never silently complete a shortened raid after failing a required arena.
-            session.State = SessionState::Failed;
-            session.EndTime = GameTime::GetGameTime().count();
-            LOG_ERROR("module", "DungeonMaster: run {} cannot activate required encounter {}", session.RunId,
-                actor.EncounterId);
-            return;
-        }
-        else
-        {
-            actor.NextActivationAttempt = GameTime::GetGameTime().count() + 15;
-            if (++actor.ActivationFailures >= 3)
             {
-                actor.Life = Expedition::ActorLife::Despawned;
-                LOG_WARN("module", "DungeonMaster: run {} omitted non-rewarded unsafe trash actor {} entry {}",
-                    session.RunId, actor.Identity.Actor, actor.Entry);
+                ++active;
+                if (actor.IsBoss && pendingBosses)
+                    --pendingBosses;
+            }
+        }
+
+    for (bool bossesFirst : {true, false})
+    {
+        for (auto& actor : session.SpawnedCreatures)
+        {
+            if (actor.IsBoss != bossesFirst || !Expedition::ActorActivationAllowed(actor.IsBoss,
+                session.Rules.MaximumMobs, active, pendingBosses))
+                continue;
+
+            if (actor.Life != Expedition::ActorLife::Planned && actor.Life != Expedition::ActorLife::Unloaded)
+                continue;
+
+            if (GameTime::GetGameTime().count() < actor.NextActivationAttempt)
+                continue;
+
+            bool nearby = false;
+            for (auto const& participant : session.Players)
+                if (Player* player = ObjectAccessor::FindPlayer(participant.PlayerGuid); player && participant.ReturnAllowed
+                    && Expedition::SameInstance(session.MapId, session.InstanceId, player->GetMapId(), player->GetInstanceId())
+                    && player->GetPosition().GetExactDist(actor.SpawnPosition) < 120)
+                    nearby = true;
+
+            if (!nearby)
+                continue;
+
+            if (actor.IsBoss && IsExpeditionInstance(session.InstanceId) && !CanActivateGeneratedEncounter(map, actor.EncounterId))
+                continue;
+
+            if (SpawnPlannedActor(session, actor, map))
+            {
+                ++active;
+                if (actor.IsBoss && pendingBosses)
+                    --pendingBosses;
+            }
+            else if (actor.IsBoss)
+            {
+                // Never silently complete a shortened raid after failing a required arena.
+                session.State = SessionState::Failed;
+                session.EndTime = GameTime::GetGameTime().count();
+                LOG_ERROR("module", "DungeonMaster: run {} cannot activate required encounter {}", session.RunId,
+                    actor.EncounterId);
+                return;
+            }
+            else
+            {
+                actor.NextActivationAttempt = GameTime::GetGameTime().count() + 15;
+                if (++actor.ActivationFailures >= 3)
+                {
+                    actor.Life = Expedition::ActorLife::Despawned;
+                    LOG_WARN("module", "DungeonMaster: run {} omitted non-rewarded unsafe trash actor {} entry {}",
+                        session.RunId, actor.Identity.Actor, actor.Entry);
+                }
             }
         }
     }

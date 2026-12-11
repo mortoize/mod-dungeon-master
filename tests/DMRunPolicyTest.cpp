@@ -263,3 +263,30 @@ TEST(DMRunPolicy, SourceBossRosterIncludesEventAndResearchOnlyRaidSourcesWithout
                 return source.first == profile.MapId;
             }));
 }
+
+TEST(DMRunPolicy, FullTrashPopulationCannotConsumeRequiredBossSlots)
+{
+    uint32_t active = 0;
+    uint32_t pending = 7;
+    while (ActorActivationAllowed(false, 40, active, pending))
+        ++active;
+
+    EXPECT_EQ(active, 33u);
+    EXPECT_FALSE(ActorActivationAllowed(false, 40, active, pending));
+    for (uint32_t boss = 0; boss < 7; ++boss)
+    {
+        ASSERT_TRUE(ActorActivationAllowed(true, 40, active, pending));
+        ++active;
+        --pending;
+    }
+    EXPECT_EQ(active, 40u);
+    EXPECT_EQ(pending, 0u);
+    EXPECT_FALSE(ActorActivationAllowed(true, 40, active, pending));
+    EXPECT_FALSE(ActorActivationAllowed(false, 40, active, pending));
+    // Killing one guardian frees its real slot; no combat or damaged trash needs eviction.
+    --active;
+    EXPECT_TRUE(ActorActivationAllowed(false, 40, active, pending));
+    EXPECT_FALSE(ActorActivationAllowed(false, 10, 0, 15));
+    EXPECT_TRUE(ActorActivationAllowed(true, 10, 0, 15));
+    EXPECT_FALSE(ActorActivationAllowed(true, 0, 0, 0));
+}

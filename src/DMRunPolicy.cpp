@@ -88,6 +88,14 @@ uint32_t FirstPreparedBossTemplate(std::vector<uint32_t> const& order,
     return 0;
 }
 
+bool ActorActivationAllowed(bool boss, uint32_t maximumActors, uint32_t activeActors, uint32_t pendingBosses)
+{
+    if (!maximumActors || activeActors >= maximumActors)
+        return false;
+
+    return boss || maximumActors - activeActors > std::min(pendingBosses, maximumActors);
+}
+
 bool Owns(ActorIdentity const& actor, uint64_t run, uint32_t map, uint32_t instance)
 {
     return run && actor.Actor && actor.Run == run && actor.Map == map && instance && actor.Instance == instance;
