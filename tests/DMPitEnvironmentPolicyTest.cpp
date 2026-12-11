@@ -46,6 +46,32 @@ TEST(DMPitEnvironment, BothPrerequisiteBossesAndAnEligibleEntranceCrossingAreReq
     }
 }
 
+TEST(DMPitEnvironment, PrivateLegacyRunsUseTheirCapturedScopeWhileOrdinaryInstancesStayExcluded)
+{
+    // Legacy/roguelike sessions have no modern-expedition flag. Their captured
+    // run scope and the private-instance registry provide the same authority.
+    PitEnvironmentScope const legacyScope{91, PitMapId, 63};
+    auto observed = ReadyTunnel();
+    ASSERT_TRUE(observed.PrivateInstance);
+    EXPECT_TRUE(CanBindPitHelper(legacyScope, legacyScope, observed.PrivateInstance,
+        PitStalkerEntry, true, false, false));
+    auto stage = AdvancePitTunnel(PitTunnelStage::Dormant, legacyScope, legacyScope, observed);
+    EXPECT_EQ(stage, PitTunnelStage::Active);
+    EXPECT_TRUE(CanRunPitHazard(stage, legacyScope, legacyScope, observed, true));
+
+    observed.PrivateInstance = false;
+    EXPECT_FALSE(CanBindPitHelper(legacyScope, legacyScope, observed.PrivateInstance,
+        PitStalkerEntry, true, false, false));
+    EXPECT_EQ(AdvancePitTunnel(stage, legacyScope, legacyScope, observed), PitTunnelStage::Finished);
+    EXPECT_FALSE(CanRunPitHazard(stage, legacyScope, legacyScope, observed, true));
+
+    observed.PrivateInstance = true;
+    PitEnvironmentScope const differentRun{92, PitMapId, 63};
+    EXPECT_FALSE(CanBindPitHelper(legacyScope, differentRun, observed.PrivateInstance,
+        PitIcicleEntry, false, false, true));
+    EXPECT_FALSE(CanRunPitHazard(stage, legacyScope, differentRun, observed, true));
+}
+
 TEST(DMPitEnvironment, ExitFinalBossAndTeardownStopTheHazardPermanently)
 {
     auto ready = ReadyTunnel();
@@ -88,7 +114,7 @@ TEST(DMPitEnvironment, StaleRunWrongInstanceUnregisteredAndOrdinaryMapsCannotDea
         EXPECT_FALSE(CanRunPitHazard(PitTunnelStage::Active, Scope, foreign, ready, true));
         EXPECT_EQ(AdvancePitTunnel(PitTunnelStage::Active, Scope, foreign, ready), PitTunnelStage::Finished);
     }
-    ready.GeneratedInstance = false;
+    ready.PrivateInstance = false;
     EXPECT_FALSE(CanRunPitHazard(PitTunnelStage::Active, Scope, Scope, ready, true));
     EXPECT_EQ(AdvancePitTunnel(PitTunnelStage::Active, Scope, Scope, ready), PitTunnelStage::Finished);
 }

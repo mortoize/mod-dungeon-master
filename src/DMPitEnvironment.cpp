@@ -130,7 +130,7 @@ void ObserveTunnel(PitEnvironmentScope const& scope, bool force)
     if (session)
     {
         actual = ScopeOf(*session);
-        observation.GeneratedInstance = session->ExpeditionRun && IsExpeditionInstance(scope.Instance);
+        observation.PrivateInstance = IsExpeditionInstance(scope.Instance);
         observation.RunActive = session->IsActive();
         if (SamePitEnvironment(scope, actual))
         {
@@ -335,7 +335,9 @@ CreatureAI* CreatePitEnvironmentAI(Creature* creature)
     bool databaseSpawn = data && data->id == PitStalkerEntry && data->mapid == PitMapId;
     bool ownedSummoner = creature->IsSummon() && RegisteredHelper(scope,
         creature->ToTempSummon()->GetSummonerGUID().GetRawValue(), true);
-    if (!CanBindPitHelper(scope, actual, session->ExpeditionRun, creature->GetEntry(), databaseSpawn,
+    // Both modern expeditions and legacy/roguelike runs reserve private instances.
+    // The registry plus exact captured scope is authoritative, not the UI mode flag.
+    if (!CanBindPitHelper(scope, actual, IsExpeditionInstance(actual.Instance), creature->GetEntry(), databaseSpawn,
         playerOwned, ownedSummoner))
         return nullptr;
 

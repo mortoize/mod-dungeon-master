@@ -50,9 +50,9 @@ inline bool SamePitEnvironment(PitEnvironmentScope const& expected, PitEnvironme
 }
 
 inline bool CanBindPitHelper(PitEnvironmentScope const& expected, PitEnvironmentScope const& actual,
-    bool generatedInstance, uint32_t entry, bool databaseSpawn, bool playerOwned, bool ownedStalkerSummoner)
+    bool privateInstance, uint32_t entry, bool databaseSpawn, bool playerOwned, bool ownedStalkerSummoner)
 {
-    if (!generatedInstance || !SamePitEnvironment(expected, actual) || playerOwned)
+    if (!privateInstance || !SamePitEnvironment(expected, actual) || playerOwned)
         return false;
 
     return (entry == PitStalkerEntry && databaseSpawn)
@@ -63,7 +63,7 @@ enum class PitTunnelStage : uint8_t { Dormant, Active, Finished };
 
 struct PitTunnelObservation
 {
-    bool GeneratedInstance = false;
+    bool PrivateInstance = false;
     bool RunActive = false;
     bool GarfrostDone = false;
     bool IckDone = false;
@@ -76,7 +76,7 @@ struct PitTunnelObservation
 inline PitTunnelStage AdvancePitTunnel(PitTunnelStage stage, PitEnvironmentScope const& expected,
     PitEnvironmentScope const& actual, PitTunnelObservation const& observed)
 {
-    if (!observed.GeneratedInstance || !observed.RunActive || !SamePitEnvironment(expected, actual)
+    if (!observed.PrivateInstance || !observed.RunActive || !SamePitEnvironment(expected, actual)
         || observed.TyrannusDone || stage == PitTunnelStage::Finished)
         return PitTunnelStage::Finished;
 
@@ -94,7 +94,7 @@ inline bool CanRunPitHazard(PitTunnelStage stage, PitEnvironmentScope const& exp
     PitEnvironmentScope const& actual, PitTunnelObservation const& observed, bool registeredHelper)
 {
     return registeredHelper && stage == PitTunnelStage::Active && SamePitEnvironment(expected, actual)
-        && observed.GeneratedInstance && observed.RunActive && observed.ParticipantPresent && !observed.TyrannusDone;
+        && observed.PrivateInstance && observed.RunActive && observed.ParticipantPresent && !observed.TyrannusDone;
 }
 
 inline float PitIcicleWarningRadius(float largestParticipantReach)
