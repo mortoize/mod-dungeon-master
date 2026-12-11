@@ -2049,7 +2049,7 @@ void DungeonMasterMgr::ConfirmEncounterRewards(uint64 runId, uint32 sessionId, u
             for (auto const& participant : session->Players)
                 if (Player* player = ObjectAccessor::FindPlayer(participant.PlayerGuid))
                     ChatHandler(player->GetSession()).PSendSysMessage(
-                        "[Dungeon Master] Expedition complete. Reward entitlements saved; eligible rewards will arrive by mail. Exit in {} seconds.",
+                        "[Dungeon Master] Expedition complete. Reward entitlements saved; eligible rewards will arrive by mail. Exit is scheduled in {} seconds; pending loot rolls may delay it.",
                         session->RoguelikeRunId ? session->Rules.RogueTransitionDelaySeconds : session->Rules.CompletionDelaySeconds);
     }
     else
