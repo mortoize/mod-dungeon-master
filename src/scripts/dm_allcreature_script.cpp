@@ -1,8 +1,8 @@
 /*
  * mod-dungeon-master - dm_allcreature_script.cpp
  *
- * Keeps Dungeon Master creature levels from being reverted, and clamps adds
- * summoned by Dungeon Master creatures.
+ * Keeps owned creature levels stable and quarantines unclaimed native summons
+ * inside private generated runs, after their creation factory returns.
  *
  * Two independent mechanisms revert an assigned level:
  *
@@ -27,13 +27,107 @@
 #include "Creature.h"
 #include "DMConfig.h"
 #include "DMExpeditionRuntime.h"
+#include "DMEncounterAI.h"
 #include "DungeonMasterMgr.h"
+#include "GameObject.h"
+#include "Log.h"
 #include "Map.h"
+#include "MapMgr.h"
+#include "ObjectMgr.h"
+#include "PassiveAI.h"
 #include "Player.h"
+#include "PublicEncounterHazards.h"
 #include "ScriptMgr.h"
 #include "TemporarySummon.h"
 
 using namespace DungeonMaster;
+
+namespace
+{
+bool PlayerControlled(Creature* creature)
+{
+    return creature->GetCharmerOrOwnerPlayerOrPlayerItself()
+        || (creature->IsSummon() && creature->ToTempSummon()->GetSummonerGUID().IsPlayer());
+}
+
+bool ReviewedEnvironment(Creature* creature)
+{
+    if (creature->GetEntry() == sDMConfig->GetNpcEntry()
+        && sObjectMgr->GetScriptName(creature->GetScriptId()) == "npc_dungeon_master")
+        return true;
+
+    // These native floor hazards create a short-lived trigger and immediately
+    // cast the fire aura. Retain the exact source GO script, never every trigger.
+    if (!creature->IsTrigger() || !creature->IsSummon())
+        return false;
+
+    ObjectGuid summoner = creature->ToTempSummon()->GetSummonerGUID();
+    GameObject* source = summoner.IsGameObject() ? creature->GetMap()->GetGameObject(summoner) : nullptr;
+    if (!source)
+        return false;
+
+    std::string const& script = sObjectMgr->GetScriptName(source->GetScriptId());
+    return script == "go_flames" || script == "go_heat";
+}
+
+void CheckDeferredSummon(uint32 mapId, uint32 instanceId, ObjectGuid guid)
+{
+    Map* map = sMapMgr->FindMap(mapId, instanceId);
+    Creature* creature = map ? map->GetCreature(guid) : nullptr;
+    if (!creature || !IsExpeditionInstance(instanceId))
+        return;
+
+    Session* session = sDungeonMasterMgr->GetSessionByInstance(instanceId);
+    Expedition::DeferredSummon facts;
+    facts.Map = mapId;
+    facts.Instance = instanceId;
+    facts.Private = true;
+    facts.PlayerControlled = PlayerControlled(creature);
+    if (session && Expedition::SameInstance(session->MapId, session->InstanceId, mapId, instanceId))
+    {
+        facts.Run = session->RunId;
+        sDungeonMasterMgr->GetOwnedIdentity(guid, instanceId, facts.Identity);
+        facts.VisualHelper = IsEncounterVisualHelper(guid.GetRawValue(), mapId, instanceId);
+        facts.ReviewedEnvironment = ReviewedEnvironment(creature);
+    }
+
+    switch (Expedition::ClassifyDeferredSummon(facts))
+    {
+        case Expedition::SummonDisposition::External:
+        case Expedition::SummonDisposition::Owned:
+        case Expedition::SummonDisposition::Visual:
+            return;
+        case Expedition::SummonDisposition::Environment:
+            if (sDungeonMasterMgr->RegisterEnvironmentCreature(creature, facts.Run))
+                return; // Retain original faction, aura, spell budget and lifetime.
+            break;
+        case Expedition::SummonDisposition::Quarantine:
+            break;
+    }
+
+    LOG_DEBUG("module", "DungeonMaster: quarantining unclaimed temporary entry {} guid {} in {}/{}",
+        creature->GetEntry(), guid.GetRawValue(), mapId, instanceId);
+    creature->SetReactState(REACT_PASSIVE);
+    creature->SetUnitFlag(UNIT_FLAG_NON_ATTACKABLE | UNIT_FLAG_NOT_SELECTABLE | UNIT_FLAG_IMMUNE_TO_PC | UNIT_FLAG_IMMUNE_TO_NPC);
+    creature->SetVisible(false);
+    creature->SetLootRewardDisabled(true);
+    PublicEncounter::RemoveCaster(mapId, instanceId, guid.GetRawValue());
+    creature->AIM_Initialize(new PassiveAI(creature));
+    // AI replacement and aura cleanup can invoke scripts; retain only the GUID
+    // across each boundary. No Session/Player/Creature pointer is captured above.
+    creature = map->GetCreature(guid);
+    if (!creature)
+        return;
+    creature->CombatStop(true);
+    creature = map->GetCreature(guid);
+    if (!creature)
+        return;
+    creature->RemoveAllDynObjects();
+    creature = map->GetCreature(guid);
+    if (creature)
+        creature->DespawnOrUnsummon(1ms);
+}
+}
 
 class dm_allcreature_script : public AllCreatureScript
 {
@@ -52,58 +146,25 @@ public:
             level = owned;
     }
 
-    // Clamp adds summoned by Dungeon Master creatures. Player pets, totems and
-    // guardians are left alone — they belong to the player, not the dungeon.
     void OnCreatureAddWorld(Creature* creature) override
     {
-        if (!creature)
+        if (!creature || creature->GetSpawnId() || !creature->IsSummon())
             return;
 
         Map* map = creature->GetMap();
-        if (!map || !map->IsDungeon())
+        if (!map || !IsExpeditionInstance(map->GetInstanceId()) || PlayerControlled(creature))
             return;
 
+        // OnAddWorld precedes Scale/RegisterOwned and JustSummoned. Rechecking on
+        // the map event queue lets our planned/probe/environment factories finish,
+        // without granting unclaimed native combat summons a default add identity.
+        uint32 mapId = map->GetId();
         uint32 instanceId = map->GetInstanceId();
-        if (!instanceId)
-            return;
-
-        if (creature->IsPet() || creature->IsTotem() || creature->IsGuardian())
-            return;
-
-        if ((creature->IsSummon() && creature->ToTempSummon()->GetSummonerGUID().IsPlayer())
-            || creature->GetCharmerOrOwnerPlayerOrPlayerItself())
-            return;
-
-        // Already owned (the module's own spawn path registers during scaling).
-        uint8  owned   = 0;
-        uint32 ownedHp = 0;
-        if (sDungeonMasterMgr->GetOwnedCreature(creature->GetGUID(), creature->GetInstanceId(), owned, ownedHp))
-            return;
-
-        Session* session = sDungeonMasterMgr->GetSessionByInstance(instanceId);
-        if (!session || !session->IsActive())
-            return;
-
-        if (creature->GetMapId() != session->MapId || !creature->IsSummon()
-            || Expedition::IsEnvironmentHelper(session->MapId, creature->GetEntry()))
-            return;
-
-        ObjectGuid summoner = creature->ToTempSummon()->GetSummonerGUID();
-        if (!summoner || !sDungeonMasterMgr->GetOwnedCreature(summoner, instanceId, owned, ownedHp))
-            return;
-
-        // A generated boss creates this passive, short-lived visual before JustSummoned
-        // can register its GUID. It is not a combat candidate or an XP/loot source.
-        if (session->ExpeditionRun && creature->GetEntry() == 16129)
-            return;
-
-        if (!HasUsableGeneratedModel(creature->GetEntry()))
+        ObjectGuid guid = creature->GetGUID();
+        map->Events.AddEventAtOffset([mapId, instanceId, guid]
         {
-            creature->DespawnOrUnsummon(1ms);
-            return;
-        }
-        NormalizeGeneratedCombatActor(creature);
-        sDungeonMasterMgr->ScaleSummonedCreature(creature, session);
+            CheckDeferredSummon(mapId, instanceId, guid);
+        }, 1ms);
     }
 
     // Re-assert against silent external SetLevel() calls.

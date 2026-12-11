@@ -31,26 +31,13 @@ public:
         if (!creature)
             return;
 
-        // Replaced DB combat spawns and retained environment helpers must not leak
-        // native credit/binding even if an administrator kills one before removal.
-        if (creature->GetSpawnId() && IsExpeditionInstance(creature->GetInstanceId()))
-        {
-            policy.Experience = policy.Honor = policy.Reputation = policy.Credit = policy.Loot = policy.Bind = false;
-            return;
-        }
-        if (!DungeonMasterMgr::HasOwnedCreatures())
+        if (!IsExpeditionInstance(creature->GetInstanceId()))
             return;
 
-        if (IsEncounterVisualHelper(creature->GetGUID().GetRawValue(), creature->GetMapId(), creature->GetInstanceId()))
-        {
-            policy.Experience = policy.Honor = policy.Reputation = policy.Credit = policy.Loot = policy.Bind = false;
-            return;
-        }
-        uint8 level = 0;
-        uint32 health = 0;
-        if (!sDungeonMasterMgr->GetOwnedCreature(creature->GetGUID(), creature->GetInstanceId(), level, health))
-            return;
-
+        // The entire private generated scope is closed to native reward sources.
+        // A temporary summon must not gain loot/credit while its deferred ownership
+        // check is pending, or merely because no planned actor is currently loaded.
+        policy.Experience = policy.Honor = policy.Reputation = policy.Credit = policy.Loot = policy.Bind = false;
         Session* session = sDungeonMasterMgr->GetSessionByInstance(creature->GetInstanceId());
         if (!session || !Expedition::SameInstance(session->MapId, session->InstanceId,
             creature->GetMapId(), creature->GetInstanceId()))
@@ -61,12 +48,6 @@ public:
             || !Expedition::Owns(identity, session->RunId, creature->GetMapId(), creature->GetInstanceId()))
             return;
 
-        policy.Honor = false;
-        policy.Reputation = false;
-        policy.Credit = false;
-        policy.Loot = false;
-        policy.Bind = false;
-        policy.Experience = false;
         for (auto const& actor : session->SpawnedCreatures)
             if (actor.Guid == creature->GetGUID()
                 && Expedition::Owns(actor.Identity, session->RunId, creature->GetMapId(), creature->GetInstanceId()))

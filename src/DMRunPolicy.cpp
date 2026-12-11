@@ -96,6 +96,23 @@ bool ActorActivationAllowed(bool boss, uint32_t maximumActors, uint32_t activeAc
     return boss || maximumActors - activeActors > std::min(pendingBosses, maximumActors);
 }
 
+SummonDisposition ClassifyDeferredSummon(DeferredSummon const& summon)
+{
+    if (!summon.Private || summon.PlayerControlled)
+        return SummonDisposition::External;
+
+    if (!summon.Run || !summon.Instance)
+        return SummonDisposition::Quarantine;
+
+    if (Owns(summon.Identity, summon.Run, summon.Map, summon.Instance))
+        return SummonDisposition::Owned;
+
+    if (summon.VisualHelper)
+        return SummonDisposition::Visual;
+
+    return summon.ReviewedEnvironment ? SummonDisposition::Environment : SummonDisposition::Quarantine;
+}
+
 bool Owns(ActorIdentity const& actor, uint64_t run, uint32_t map, uint32_t instance)
 {
     return run && actor.Actor && actor.Run == run && actor.Map == map && instance && actor.Instance == instance;

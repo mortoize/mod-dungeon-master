@@ -290,3 +290,37 @@ TEST(DMRunPolicy, FullTrashPopulationCannotConsumeRequiredBossSlots)
     EXPECT_TRUE(ActorActivationAllowed(true, 10, 0, 15));
     EXPECT_FALSE(ActorActivationAllowed(true, 0, 0, 0));
 }
+
+TEST(DMRunPolicy, DeferredSummonRechecksFactoryClaimsWithoutAdoptingUnownedNativeActors)
+{
+    DeferredSummon summon;
+    summon.Private = true;
+    summon.Run = 19;
+    summon.Map = 36;
+    summon.Instance = 7;
+    EXPECT_EQ(ClassifyDeferredSummon(summon), SummonDisposition::Quarantine);
+    // OnAddWorld happened before the generated factory registered this actor.
+    summon.Identity = {19, 36, 7, 42, 0, ActorRole::Add};
+    EXPECT_EQ(ClassifyDeferredSummon(summon), SummonDisposition::Owned);
+    summon.Identity.Run = 18;
+    EXPECT_EQ(ClassifyDeferredSummon(summon), SummonDisposition::Quarantine);
+    summon.Identity.Run = 19;
+    summon.Identity.Instance = 8;
+    EXPECT_EQ(ClassifyDeferredSummon(summon), SummonDisposition::Quarantine);
+    summon.Identity = {};
+    summon.VisualHelper = true; // Registry proof applies to expedition and roguelike alike.
+    EXPECT_EQ(ClassifyDeferredSummon(summon), SummonDisposition::Visual);
+    summon.VisualHelper = false;
+    summon.ReviewedEnvironment = true;
+    EXPECT_EQ(ClassifyDeferredSummon(summon), SummonDisposition::Environment);
+    summon.ReviewedEnvironment = false;
+    summon.PlayerControlled = true;
+    EXPECT_EQ(ClassifyDeferredSummon(summon), SummonDisposition::External);
+    summon.PlayerControlled = false;
+    summon.Private = false;
+    EXPECT_EQ(ClassifyDeferredSummon(summon), SummonDisposition::External);
+    summon.Private = true;
+    summon.Run = 0;
+    summon.VisualHelper = summon.ReviewedEnvironment = true;
+    EXPECT_EQ(ClassifyDeferredSummon(summon), SummonDisposition::Quarantine);
+}

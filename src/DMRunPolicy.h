@@ -72,6 +72,21 @@ uint32_t FirstPreparedBossTemplate(std::vector<uint32_t> const& order,
 
 bool ActorActivationAllowed(bool boss, uint32_t maximumActors, uint32_t activeActors, uint32_t pendingBosses);
 
+// Checked after the synchronous summoning factory has had a chance to claim its actor.
+enum class SummonDisposition : uint8_t { External, Owned, Visual, Environment, Quarantine };
+struct DeferredSummon
+{
+    uint64_t Run = 0;
+    uint32_t Map = 0;
+    uint32_t Instance = 0;
+    bool Private = false;
+    bool PlayerControlled = false;
+    ActorIdentity Identity;
+    bool VisualHelper = false;
+    bool ReviewedEnvironment = false;
+};
+SummonDisposition ClassifyDeferredSummon(DeferredSummon const& summon);
+
 class EncounterCommitOrder
 {
 public:

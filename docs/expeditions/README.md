@@ -1,6 +1,9 @@
 # Random Expeditions — research and roadmap
 
-This directory records the researched design for the next Dungeon Master iteration. **It is a roadmap, not a claim that the proposed features are implemented.** The current runtime code remains unchanged by this documentation update.
+This directory keeps the accepted design, source research and implementation evidence for Dungeon Master.
+The canonical plan and acceptance requirements remain the design baseline. The current source implements the
+redesign; [the implementation inventory](dungeon-master-complete.IMPLEMENTATION.md) records each R01–R40
+requirement and distinguishes automated/source evidence from remaining runtime and client checks.
 
 The detailed documents are in Hungarian, matching the project discussion. The planned in-game UI remains English.
 

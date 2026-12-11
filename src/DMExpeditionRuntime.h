@@ -55,7 +55,7 @@ bool ValidateGeneratedEncounterPlan(Creature* creature, Session const& session);
 CreatureAI* CreateGeneratedBossAI(Creature* creature, Session const& session);
 bool HasUsableGeneratedModel(uint32 entry);
 bool ChooseGeneratedDisplay(Creature* creature, Session const& session, uint64 actorSeed = 0, uint32 variant = 0);
-void NormalizeGeneratedCombatActor(Creature* creature);
+[[nodiscard]] Creature* NormalizeGeneratedCombatActor(Creature* creature);
 bool CanActivateGeneratedEncounter(Creature* creature, uint32 encounterId);
 bool CanActivateGeneratedEncounter(Map* map, uint32 encounterId);
 void SetGeneratedEncounterState(Creature* creature, uint32 encounterId, Expedition::EncounterStatus state);

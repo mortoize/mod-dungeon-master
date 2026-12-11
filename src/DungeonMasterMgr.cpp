@@ -13,6 +13,7 @@
 #include "DMConfig.h"
 #include "DMEncounterAI.h"
 #include "DMExpeditionRuntime.h"
+#include "DMPitEnvironment.h"
 #include "DMRewardService.h"
 #include "DatabaseEnv.h"
 #include "GameObject.h"
@@ -108,7 +109,7 @@ public:
     explicit DungeonMasterCreatureAI(Creature* creature)
         : CreatureAI(creature), _patrolStarted(false), _aggroScanTimer(0) {}
 
-    void Reset() override { NormalizeGeneratedCombatActor(me); }
+    void Reset() override { (void)NormalizeGeneratedCombatActor(me); }
 
     // Active aggro detection — overrides the default which has many silent skips
     void MoveInLineOfSight(Unit* who) override
@@ -1499,16 +1500,22 @@ bool DungeonMasterMgr::TrySpawnPlannedActor(Session& session, SpawnedCreature& a
         return false;
 
     ObjectGuid guid = creature->GetGUID();
+    uint32 sessionId = session.SessionId;
+    uint64 runId = session.RunId;
     actor.Guid = guid;
     if (!HasUsableGeneratedModel(creature->GetCreatureTemplate()->Entry))
     {
         creature->DespawnOrUnsummon();
         return false;
     }
-    NormalizeGeneratedCombatActor(creature);
+    creature = NormalizeGeneratedCombatActor(creature);
+    Session* currentSession = GetSession(sessionId);
+    if (!creature || currentSession != &session || currentSession->RunId != runId)
+        return false;
     creature->RemoveAllAuras();
+    currentSession = GetSession(sessionId);
     creature = map->GetCreature(guid);
-    if (!creature)
+    if (!creature || currentSession != &session || currentSession->RunId != runId)
         return false;
 
     bool fitted = actor.GeometryPrepared && actor.PreparedVisual.DisplayId;
@@ -2915,6 +2922,7 @@ void DungeonMasterMgr::CleanupRoguelikeSession(uint32 sessionId, bool success)
 
 void DungeonMasterMgr::CleanupSession(Session& s)
 {
+    ResetPitEnvironment(s.MapId, s.InstanceId);
     if (s.InstanceId && IsExpeditionInstance(s.InstanceId))
     {
         PublicEncounter::SetCustomEncounterMode(s.MapId, s.InstanceId, false);
@@ -3120,10 +3128,16 @@ bool DungeonMasterMgr::ScaleSummonedCreature(Creature* creature, Session* sessio
     }
     Map* map = creature->GetMap();
     ObjectGuid guid = creature->GetGUID();
-    NormalizeGeneratedCombatActor(creature);
+    uint32 sessionId = session->SessionId;
+    uint64 runId = session->RunId;
+    creature = NormalizeGeneratedCombatActor(creature);
+    session = GetSession(sessionId);
+    if (!creature || !session || session->RunId != runId)
+        return false;
     creature->RemoveAllAuras();
+    session = GetSession(sessionId);
     creature = map->GetCreature(guid);
-    if (!creature)
+    if (!creature || !session || session->RunId != runId)
         return false;
 
     if (!ChooseGeneratedDisplay(creature, *session, visualSeed ? visualSeed : creature->GetEntry()))

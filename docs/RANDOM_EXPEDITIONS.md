@@ -8,6 +8,8 @@ for the AzerothCore Playerbot core. The license remains AGPL v3.
 The Dungeon Master offers Party, Raid10 and Raid25, with a separate Normal/Heroic/Mythic choice.
 Every member, including bots, must meet `DungeonMaster.Admission.MinLevel` (default 10) and the
 selected profile's level, equipment and participant rules. Exact thresholds are accepted.
+When roguelike is enabled, its separate action remains available alongside Random Expeditions.
+The historical standalone classic selector is an internal compatibility flow, not an additional modern NPC action.
 The leader starts the run; everyone must be online, alive, outside instances, out of combat and ready
 to teleport. Native access restrictions and existing bindings remain respected.
 
@@ -40,7 +42,9 @@ Disabling the module stops new admission; ownership and damage protections remai
 
 Actors carry RunId/map/instance/actor/encounter identities. An absent or unloaded creature is never a kill.
 Only confirmed deaths receive credit. Population is planned once and activated near participants within
-the configured active-actor budget. Before any player teleport, the reserved map and complete plan are prepared. Required bosses are
+the configured active-actor budget. Required guardians have priority and reserved capacity; entrance trash
+cannot occupy every slot while later guardians wait. Combat or damaged actors are never evicted to make room.
+Before any player teleport, the reserved map and complete plan are prepared. Required bosses are
 probed one at a time for model, arena, movement-envelope and phase-plan validity; successful fit metadata
 is frozen for staged activation. A failed required boss rejects admission instead of shortening a raid.
 
@@ -53,7 +57,10 @@ required skill/spell and actual equipment proficiency. Shared corpse loot uses t
 Pending Need/Greed rolls postpone completion and forced-end cleanup. Remaining rolls are resolved through the native group-roll path after a bounded timeout; aborting a run cannot simply delete an open roll.
 
 Native KillRewarder is the single XP path, retaining realm, rested, group and pet rules. The DM XP
-multiplier is applied once through the player XP hook. Owned actors suppress native reputation, honor,
+multiplier is applied once through the player XP hook. All creatures inside a private generated instance default to no native rewards. Only verified planned
+boss/trash/rare deaths opt back into native XP. This also covers unclaimed temporary creatures during their
+deferred ownership check, retained environmental helpers and player-ineligible native event summons.
+Generated actors suppress native reputation, honor,
 quest/achievement/instance credit, template loot/gold and permanent raid binding. Ordinary instances
 retain the default core policy.
 
@@ -90,6 +97,14 @@ Model bounds, floor, ceiling, walls and the full permitted movement envelope det
 heights default to 4/7/12 by room size, and combat reach is bounded separately. Alternate models/positions
 are tried before a required arena fails. The AI leash cannot exceed the validated movement envelope.
 HD client model compatibility still requires the user's visual test.
+
+Temporary summons are checked again after their synchronous creation factory returns. Explicit exact-run
+claims keep planned actors and owned event waves; an unclaimed native summon is quarantined rather than
+automatically adopted because its summoner was owned. Player-controlled companions remain external.
+The registered passive warning helper is retained in modern, legacy and roguelike runs. Reviewed native
+`go_flames`/`go_heat` triggers and the provisioner retain their original environment behavior and earn no rewards.
+Pit of Saron uses its own exact-run stalker/icicle adapter, with native tunnel entry/exit conditions and
+immediate run-end cleanup; these helpers never receive combat-actor model or stat scaling.
 
 A scoped core/Playerbot bridge replaces native map encounter routing only inside generated instances.
 Bots receive public, already telegraphed hazards; they never receive future phase or target choices.
