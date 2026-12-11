@@ -3,9 +3,77 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 
 namespace DungeonMaster::Expedition
 {
+ActorBudget BuildActorBudget(uint8_t level, ActorBaseStats const& base, float healthFactor,
+    float damageFactor, float armorFactor)
+{
+    ActorBudget result;
+    if (!level || level > 83 || !std::isfinite(healthFactor) || healthFactor <= 0
+        || !std::isfinite(damageFactor) || damageFactor <= 0 || !std::isfinite(armorFactor) || armorFactor < 0)
+        return result;
+
+    float baseHealth = base.Available ? base.Health : 100.0f * level;
+    float baseDamage = base.Available ? (base.Damage + base.AttackPower / 14) * 2 : float(level);
+    if (!std::isfinite(baseHealth) || baseHealth <= 0 || !std::isfinite(baseDamage) || baseDamage < 0)
+        return result;
+
+    result.Health = uint32_t(std::clamp<double>(double(baseHealth) * healthFactor, 1, UINT32_MAX));
+    result.DamageMinimum = std::max(1.0f, baseDamage * damageFactor);
+    result.DamageMaximum = result.DamageMinimum * 1.15f;
+    if (!std::isfinite(result.DamageMinimum) || !std::isfinite(result.DamageMaximum))
+        return result;
+
+    result.Armor = uint32_t(std::clamp<double>(double(base.Available ? base.Armor : 0) * armorFactor, 0, UINT32_MAX));
+    result.Valid = true;
+    return result;
+}
+
+std::vector<uint32_t> BossTemplateOrder(std::vector<uint32_t> eligible, uint32_t initialEntry,
+    uint64_t runSeed, uint32_t encounter, uint32_t maximumCandidates)
+{
+    if (!initialEntry || !maximumCandidates)
+        return {};
+
+    std::sort(eligible.begin(), eligible.end());
+    eligible.erase(std::remove(eligible.begin(), eligible.end(), 0), eligible.end());
+    eligible.erase(std::unique(eligible.begin(), eligible.end()), eligible.end());
+    auto initial = std::lower_bound(eligible.begin(), eligible.end(), initialEntry);
+    if (initial == eligible.end() || *initial != initialEntry)
+        return {};
+
+    eligible.erase(initial);
+    std::vector<uint32_t> order{initialEntry};
+    RandomStream random(runSeed, 0x424f535346414c4cULL ^ encounter);
+    uint32_t limit = std::min(maximumCandidates, 8u);
+    while (!eligible.empty() && order.size() < limit)
+    {
+        uint32_t choice = random.Next(uint32_t(eligible.size()));
+        order.push_back(eligible[choice]);
+        eligible.erase(eligible.begin() + choice);
+    }
+    return order;
+}
+
+uint32_t FirstPreparedBossTemplate(std::vector<uint32_t> const& order,
+    std::function<bool(uint32_t)> const& prepare)
+{
+    if (!prepare)
+        return 0;
+
+    std::set<uint32_t> visited;
+    for (uint32_t entry : order)
+    {
+        if (visited.size() >= 8)
+            break;
+        if (entry && visited.insert(entry).second && prepare(entry))
+            return entry;
+    }
+    return 0;
+}
+
 bool Owns(ActorIdentity const& actor, uint64_t run, uint32_t map, uint32_t instance)
 {
     return run && actor.Actor && actor.Run == run && actor.Map == map && instance && actor.Instance == instance;

@@ -102,6 +102,7 @@ struct SpawnedCreature
     uint32 Armor = 0;
     Expedition::VisualScaleLimit PreparedVisual;
     bool GeometryPrepared = false;
+    std::string PreparedDescription;
     uint8 ActivationFailures = 0;
     uint64 NextActivationAttempt = 0;
     uint32      Entry      = 0;

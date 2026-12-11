@@ -1,6 +1,8 @@
 /* mod-dungeon-master — Run policy regressions, AGPL v3 */
 #include "DMRunPolicy.h"
+#include "DMMapProfile.h"
 #include <gtest/gtest.h>
+#include <limits>
 
 using namespace DungeonMaster::Expedition;
 TEST(DMRunPolicy, OwnershipRequiresRunMapAndInstance)
@@ -153,4 +155,92 @@ TEST(DMRunPolicy, FailedEarlierBossCommitBlocksLaterCompletionButNotOtherRuns)
     EXPECT_TRUE(order.Start(11, 2));
     EXPECT_TRUE(order.Finish(11, 2, true));
     EXPECT_FALSE(order.Finish(11, 2, true));
+}
+
+TEST(DMRunPolicy, BossTemplateFallbackIsSeededUniqueBoundedAndUsesFreshClassBudgets)
+{
+    auto order = BossTemplateOrder({639, 642, 642, 0}, 642, 123456, 164);
+    EXPECT_EQ(order, (std::vector<uint32_t>{642, 639}));
+    EXPECT_EQ(order, BossTemplateOrder({642, 639}, 642, 123456, 164));
+    std::vector<uint32_t> attempts;
+    ActorBudget finalBudget;
+    uint32_t selected = FirstPreparedBossTemplate(order, [&](uint32_t entry)
+    {
+        attempts.push_back(entry);
+        // Independent source-class fixtures ensure an alternative cannot inherit the first budget.
+        ActorBaseStats base = entry == 642 ? ActorBaseStats{true, 1000, 10, 140, 500}
+            : ActorBaseStats{true, 500, 20, 28, 200};
+        auto budget = BuildActorBudget(80, base, 4, .75f, 1.25f);
+        float height = entry == 642 ? 4.8312888f : 2.5558729f;
+        float width = entry == 642 ? 9.2175404f : 1.9033194f;
+        auto geometry = FindArenaEnvelope(height, width, 1, 1, 1.7692f, true, .5f, .5f, [](float)
+        {
+            // Actual Smite plank: the broad Shredder is unsafe, while VanCleef's visual fits.
+            return std::vector<GeometrySample>(33, {30, 3.9246218f, 0, true});
+        });
+        if (!budget.Valid || !geometry.Fits())
+            return false;
+
+        finalBudget = budget;
+        return true;
+    });
+    EXPECT_EQ(attempts, order);
+    EXPECT_EQ(selected, 639u);
+    ASSERT_TRUE(finalBudget.Valid);
+    EXPECT_EQ(finalBudget.Health, 2000u);
+    EXPECT_FLOAT_EQ(finalBudget.DamageMinimum, 33);
+    EXPECT_NEAR(finalBudget.DamageMaximum, 37.95f, .00001f);
+    EXPECT_EQ(finalBudget.Armor, 250u);
+}
+
+TEST(DMRunPolicy, UnfitBossPoolRemainsClosedAndCandidateAttemptsHaveAHardLimit)
+{
+    uint32_t calls = 0;
+    auto unavailable = BossTemplateOrder({642, 642, 0}, 642, 44, 164);
+    EXPECT_EQ(FirstPreparedBossTemplate(unavailable, [&](uint32_t)
+    {
+        ++calls;
+        auto fit = FindArenaEnvelope(4.8312888f, 9.2175404f, 1, 1, 1.7692f, true, .5f, .5f, [](float)
+        {
+            return std::vector<GeometrySample>(33, {30, 3.9246218f, 0, true});
+        });
+        return fit.Fits();
+    }), 0u);
+    EXPECT_EQ(calls, 1u);
+    EXPECT_TRUE(BossTemplateOrder({639}, 642, 44, 164).empty());
+    EXPECT_TRUE(BossTemplateOrder({642}, 642, 44, 164, 0).empty());
+    std::vector<uint32_t> large;
+    for (uint32_t entry = 1; entry <= 100; ++entry)
+        large.push_back(entry);
+
+    auto bounded = BossTemplateOrder(large, 42, 44, 164, 100);
+    ASSERT_EQ(bounded.size(), 8u);
+    EXPECT_EQ(bounded.front(), 42u);
+    EXPECT_EQ(std::set<uint32_t>(bounded.begin(), bounded.end()).size(), bounded.size());
+    EXPECT_EQ(bounded, BossTemplateOrder(large, 42, 44, 164, 100));
+    EXPECT_NE(bounded, BossTemplateOrder(large, 42, 44, 165, 100));
+    calls = 0;
+    EXPECT_EQ(FirstPreparedBossTemplate(large, [&](uint32_t) { ++calls; return false; }), 0u);
+    EXPECT_EQ(calls, 8u);
+}
+
+TEST(DMRunPolicy, ActorBudgetPreservesLevelFallbackAndRejectsNonFiniteTemplateData)
+{
+    ActorBaseStats warrior{true, 1000, 10, 140, 500};
+    auto budget = BuildActorBudget(80, warrior, 4, .75f, 1.25f);
+    ASSERT_TRUE(budget.Valid);
+    EXPECT_EQ(budget.Health, 4000u);
+    EXPECT_FLOAT_EQ(budget.DamageMinimum, 30);
+    EXPECT_FLOAT_EQ(budget.DamageMaximum, 34.5f);
+    EXPECT_EQ(budget.Armor, 625u);
+    auto fallback = BuildActorBudget(10, {}, 2, 3);
+    ASSERT_TRUE(fallback.Valid);
+    EXPECT_EQ(fallback.Health, 2000u);
+    EXPECT_FLOAT_EQ(fallback.DamageMinimum, 30);
+    EXPECT_EQ(fallback.Armor, 0u);
+    EXPECT_FALSE(BuildActorBudget(0, warrior, 1, 1).Valid);
+    EXPECT_FALSE(BuildActorBudget(80, warrior, 0, 1).Valid);
+    EXPECT_FALSE(BuildActorBudget(80, warrior, 1, 1, -1).Valid);
+    warrior.Damage = std::numeric_limits<float>::quiet_NaN();
+    EXPECT_FALSE(BuildActorBudget(80, warrior, 1, 1).Valid);
 }

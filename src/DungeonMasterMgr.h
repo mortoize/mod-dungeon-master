@@ -135,6 +135,8 @@ private:
         Expedition::RandomStream* random = nullptr);
     uint32 SelectDungeonBoss(Theme const* theme, Session const* session = nullptr,
         Expedition::RandomStream* random = nullptr);
+    std::vector<uint32> DungeonBossCandidates(Theme const* theme, Session const* session) const;
+    bool ConfigureActorBudget(Session const& session, SpawnedCreature& actor) const;
 
     void   EarnEncounterRewards(Session& session, Creature* creature, uint32 encounter, bool completion);
     uint32 SelectRewardItem(uint8 level, uint8 quality, uint32 playerClass, Session const* session = nullptr, Player const* recipient = nullptr);
@@ -154,6 +156,8 @@ private:
     void ResolveLootRollTimeout(Session const& session);
     void ActivatePlannedActors(Session& session, InstanceMap* map);
     bool SpawnPlannedActor(Session& session, SpawnedCreature& actor, InstanceMap* map);
+    bool TrySpawnPlannedActor(Session& session, SpawnedCreature& actor, InstanceMap* map);
+    void CleanupActorProbe(Session const& session, SpawnedCreature& actor, InstanceMap* map);
 
     std::unordered_map<uint32, Session>      _activeSessions;
     std::unordered_map<uint32, uint32>       _instanceToSession;

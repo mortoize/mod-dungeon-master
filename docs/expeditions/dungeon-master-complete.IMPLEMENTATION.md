@@ -4,10 +4,10 @@ Scope: `mortoize/mod-dungeon-master`, `feature/random-expeditions`, with the nec
 No production Monster changes or upstream PR are included. This inventory records all R01–R40 individually.
 “Implemented” describes source behavior; it does not replace the canonical runtime/client acceptance matrix.
 
-Pure module policy run: **58/58 passed** (25 expedition +13 run +7 encounter +11 map +2 environment tests), with
+Pure module policy run: **61/61 passed** (25 expedition +16 run +7 encounter +11 map +2 environment tests), with
 `clang++ --coverage -std=c++20 -Wall -Wextra -Werror` and installed GoogleTest. The selected binary includes both
 DMGroundAnchor regressions. It excludes two existing core-dependent DMBossSpawnQueryTest cases; the full core
-unit_tests inventory therefore contains60 DM cases. Full image builds, CTest, database and isolated server checks
+unit_tests inventory therefore contains63 DM cases. Full image builds, CTest, database and isolated server checks
 are coordinated in the parent work log; final full-suite checks are pending.
 
 | ID | Implemented behavior | Source | Evidence / remaining acceptance |
@@ -25,7 +25,7 @@ are coordinated in the parent work log; final full-suite checks are pending.
 | R11 | Selective gates/devices/traps/utility/helpers; guarded native-use devices; native reward chests blocked. | ExpeditionInstanceScript, EnvironmentDirector | Only audited adapters enabled; per-layout device/trap runtime traversal pending. |
 | R12 | One authoritative InstanceScript encounter state read by environment director; real death advances once. | SetGeneratedEncounterState, HandleCreatureDeath | Pure graph/event tests pass; duplicate death/reset server checks pending. |
 | R13 | Source-native full rosters, including Deadmines7/MC10/Naxx15; no 1/2/3 mode cap. | DMMapProfileData, PopulateDungeon | Source/data tests pass; three complete-map server traversals pending. |
-| R14 | Native roster default, validated optional min/max connected prefixes; Naxx keeps canonical15. | SelectEncounterAnchors, StartDungeon | Static graph/count plus required boss geometry are rejected before teleport; trash remains staged. |
+| R14 | Native roster default, validated optional min/max connected prefixes; Naxx keeps canonical15. | SelectEncounterAnchors, StartDungeon | Static graph/count and all required geometry are verified before teleport; bounded seeded alternative templates share the original filtered pool; trash remains staged. |
 | R15 | All77 maps researched:37 Adapted,37 SourceProfiled,3 Excluded; per-layout status and reasons. | DMMapProfileEvidence.json, support matrix | Adapted means implemented, not runtime-certified. Research-only complex layouts remain fail-closed. |
 | R16 | Explicit event-arena anchors; Scarlet Monastery four layouts and Dire Maul separate wings. | DMMapProfileData, MapLayout | Pure entrance/layout tests pass; Dire Maul West remains researched-only. |
 | R17 | Seeded1–3 total phases, unique decreasing HP thresholds, configured window/gap, monotonic advancement. | GenerateEncounterPlan, PhaseState | Seven encounter policy tests pass; forced1/2/3 server combat pending. |

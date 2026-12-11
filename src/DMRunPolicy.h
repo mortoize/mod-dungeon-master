@@ -6,6 +6,7 @@
 
 #include <cstdint>
 #include <deque>
+#include <functional>
 #include <map>
 #include <set>
 #include <string>
@@ -40,6 +41,29 @@ bool KeepsRunPresent(ParticipantPresence const& participant, uint32_t map, uint3
 bool CanAdvanceFloor(bool complete, bool confirmed, uint32_t pendingEvents);
 float SpellTemplateAdjustment(bool generatedBudget, uint8_t targetLevel, uint8_t templateLevel,
     float targetBaseDamage, float templateBaseDamage, float soloMultiplier);
+
+struct ActorBaseStats
+{
+    bool Available = false;
+    float Health = 0;
+    float Damage = 0;
+    float AttackPower = 0;
+    uint32_t Armor = 0;
+};
+struct ActorBudget
+{
+    bool Valid = false;
+    uint32_t Health = 1;
+    float DamageMinimum = 1;
+    float DamageMaximum = 1;
+    uint32_t Armor = 0;
+};
+ActorBudget BuildActorBudget(uint8_t level, ActorBaseStats const& base, float healthFactor,
+    float damageFactor, float armorFactor = 1);
+std::vector<uint32_t> BossTemplateOrder(std::vector<uint32_t> eligible, uint32_t initialEntry,
+    uint64_t runSeed, uint32_t encounter, uint32_t maximumCandidates = 8);
+uint32_t FirstPreparedBossTemplate(std::vector<uint32_t> const& order,
+    std::function<bool(uint32_t)> const& prepare);
 
 class EncounterCommitOrder
 {
