@@ -4,6 +4,7 @@
 #include "Config.h"
 #include "DBCStores.h"
 #include "DMConfig.h"
+#include "DMGearAssessment.h"
 #include "DMRewardService.h"
 #include "DatabaseEnv.h"
 #include "DungeonMasterMgr.h"
@@ -21,6 +22,7 @@
 #include "PublicEncounterHazards.h"
 #include "Random.h"
 #include "RoguelikeMgr.h"
+#include "StringFormat.h"
 #include "WorldSession.h"
 
 #include <algorithm>
@@ -86,6 +88,138 @@ void LoadExpeditionSettings()
     Settings.Rules.RareHealthMultiplier = sDMConfig->GetRareHealthMult();
     Settings.Rules.RareDamageMultiplier = sDMConfig->GetRareDamageMult();
     Settings.Rules.AggroRadius = sDMConfig->GetAggroRadius();
+    auto& scaling = Settings.Rules.Scaling;
+    scaling = Expedition::ScalingSettings{};
+    std::string curve = sConfigMgr->GetOption<std::string>(
+        "DungeonMaster.Scaling.GearMode", "EffectivePower", false);
+    if (curve == "EffectivePower")
+        scaling.Curve = Expedition::GearCurve::EffectivePower;
+    else if (curve == "ItemLevel")
+        scaling.Curve = Expedition::GearCurve::ItemLevel;
+    else if (curve == "Off")
+        scaling.Curve = Expedition::GearCurve::Off;
+    else
+        scaling.Version = 0;
+
+    scaling.HealthPowerExponent = sConfigMgr->GetOption<float>(
+        "DungeonMaster.Scaling.HealthPowerExponent", scaling.HealthPowerExponent, false);
+    scaling.DamagePowerExponent = sConfigMgr->GetOption<float>(
+        "DungeonMaster.Scaling.DamagePowerExponent", scaling.DamagePowerExponent, false);
+    scaling.HealthMinimum = sConfigMgr->GetOption<float>(
+        "DungeonMaster.Scaling.HealthMinimum", scaling.HealthMinimum, false);
+    scaling.HealthMaximum = sConfigMgr->GetOption<float>(
+        "DungeonMaster.Scaling.HealthMaximum", scaling.HealthMaximum, false);
+    scaling.DamageMinimum = sConfigMgr->GetOption<float>(
+        "DungeonMaster.Scaling.DamageMinimum", scaling.DamageMinimum, false);
+    scaling.DamageMaximum = sConfigMgr->GetOption<float>(
+        "DungeonMaster.Scaling.DamageMaximum", scaling.DamageMaximum, false);
+    scaling.ItemLevelHealthGrowth = sConfigMgr->GetOption<float>(
+        "DungeonMaster.Scaling.ItemLevelHealthGrowth", scaling.ItemLevelHealthGrowth, false);
+    scaling.ItemLevelDamageGrowth = sConfigMgr->GetOption<float>(
+        "DungeonMaster.Scaling.ItemLevelDamageGrowth", scaling.ItemLevelDamageGrowth, false);
+    scaling.PartyHealthExponent = sConfigMgr->GetOption<float>(
+        "DungeonMaster.Scaling.PartyHealthExponent", scaling.PartyHealthExponent, false);
+    scaling.PartyDamageExponent = sConfigMgr->GetOption<float>(
+        "DungeonMaster.Scaling.PartyDamageExponent", scaling.PartyDamageExponent, false);
+    scaling.SoloHealth = sConfigMgr->GetOption<float>(
+        "DungeonMaster.Scaling.SoloHealth", scaling.SoloHealth, false);
+    scaling.SoloDamage = sConfigMgr->GetOption<float>(
+        "DungeonMaster.Scaling.SoloDamage", scaling.SoloDamage, false);
+    scaling.GroupBossHealthMinimum = sConfigMgr->GetOption<float>(
+        "DungeonMaster.Scaling.GroupBossHealthMinimum", scaling.GroupBossHealthMinimum, false);
+    scaling.GroupBossDamageMinimum = sConfigMgr->GetOption<float>(
+        "DungeonMaster.Scaling.GroupBossDamageMinimum", scaling.GroupBossDamageMinimum, false);
+    scaling.GroupBossLevelExponent = sConfigMgr->GetOption<float>(
+        "DungeonMaster.Scaling.GroupBossLevelExponent", scaling.GroupBossLevelExponent, false);
+    scaling.SoloDamageLowLevel = sConfigMgr->GetOption<float>(
+        "DungeonMaster.Scaling.SoloDamageLowLevel", scaling.SoloDamageLowLevel, false);
+    scaling.SoloDamageLevelExponent = sConfigMgr->GetOption<float>(
+        "DungeonMaster.Scaling.SoloDamageLevelExponent", scaling.SoloDamageLevelExponent, false);
+    char const* scalingModes[] = {"Party", "Raid10", "Raid25"};
+    char const* scalingTiers[] = {"Normal", "Heroic", "Mythic"};
+    for (uint32 i = 0; i < 3; ++i)
+    {
+        std::string modeKey = std::string("DungeonMaster.Scaling.Budget.") + scalingModes[i] + ".";
+        scaling.ModeHealth[i] = sConfigMgr->GetOption<float>(modeKey + "Health", scaling.ModeHealth[i], false);
+        scaling.ModeDamage[i] = sConfigMgr->GetOption<float>(modeKey + "Damage", scaling.ModeDamage[i], false);
+        std::string tierKey = std::string("DungeonMaster.Scaling.Environment.") + scalingTiers[i];
+        scaling.EnvironmentTier[i] = sConfigMgr->GetOption<float>(tierKey, scaling.EnvironmentTier[i], false);
+        std::string actorKey = std::string("DungeonMaster.Scaling.ActorHitPercent.") + scalingTiers[i];
+        scaling.ActorHitPercent[i] = sConfigMgr->GetOption<float>(actorKey, scaling.ActorHitPercent[i], false);
+    }
+    auto scalingByte = [&](char const* name, uint8 defaultValue)
+    {
+        uint32 value = sConfigMgr->GetOption<uint32>(std::string("DungeonMaster.Scaling.") + name,
+            defaultValue, false);
+        return uint8(std::min(value, 255u));
+    };
+    constexpr uint8 referenceLevels[] = {1, 10, 20, 30, 40, 50, 60, 70, 75, 80};
+    for (uint32 i = 0; i < scaling.ItemLevelReferences.size(); ++i)
+        scaling.ItemLevelReferences[i] = sConfigMgr->GetOption<float>(
+            "DungeonMaster.Scaling.ItemLevelReference." + std::to_string(referenceLevels[i]),
+            scaling.ItemLevelReferences[i], false);
+    scaling.ItemLevelStepMinimum = sConfigMgr->GetOption<float>(
+        "DungeonMaster.Scaling.ItemLevelStepMinimum", scaling.ItemLevelStepMinimum, false);
+    scaling.ItemLevelStepMaximum = sConfigMgr->GetOption<float>(
+        "DungeonMaster.Scaling.ItemLevelStepMaximum", scaling.ItemLevelStepMaximum, false);
+    scaling.ItemLevelStepRatio = sConfigMgr->GetOption<float>(
+        "DungeonMaster.Scaling.ItemLevelStepRatio", scaling.ItemLevelStepRatio, false);
+    scaling.BaseArmorMultiplier = sConfigMgr->GetOption<float>(
+        "DungeonMaster.Scaling.BaseArmorMultiplier", scaling.BaseArmorMultiplier, false);
+    scaling.ExpansionTransitionLevels = scalingByte("ExpansionTransitionLevels", scaling.ExpansionTransitionLevels);
+    scaling.CanonicalUnitClass = scalingByte("CanonicalUnitClass", scaling.CanonicalUnitClass);
+    scaling.BossLevelOffset = scalingByte("BossLevelOffset", scaling.BossLevelOffset);
+    scaling.PreventCombatUpgrades = sConfigMgr->GetOption<bool>(
+        "DungeonMaster.Scaling.PreventCombatUpgrades", true, false);
+    scaling.EnvironmentGearExponent = sConfigMgr->GetOption<float>(
+        "DungeonMaster.Scaling.Environment.GearExponent", scaling.EnvironmentGearExponent, false);
+    scaling.EnvironmentFloorExponent = sConfigMgr->GetOption<float>(
+        "DungeonMaster.Scaling.Environment.FloorExponent", scaling.EnvironmentFloorExponent, false);
+    scaling.EnvironmentMaximumMultiplier = sConfigMgr->GetOption<float>(
+        "DungeonMaster.Scaling.Environment.MaximumMultiplier", scaling.EnvironmentMaximumMultiplier, false);
+    scaling.EnvironmentLevelExponent = sConfigMgr->GetOption<float>(
+        "DungeonMaster.Scaling.Environment.LevelExponent", scaling.EnvironmentLevelExponent, false);
+    scaling.EnvironmentMinimumLevelScale = sConfigMgr->GetOption<float>(
+        "DungeonMaster.Scaling.Environment.MinimumLevelScale", scaling.EnvironmentMinimumLevelScale, false);
+    scaling.EnvironmentHitPercent = sConfigMgr->GetOption<float>(
+        "DungeonMaster.Scaling.Environment.HitPercent", scaling.EnvironmentHitPercent, false);
+    scaling.EnvironmentWindowPercent = sConfigMgr->GetOption<float>(
+        "DungeonMaster.Scaling.Environment.WindowPercent", scaling.EnvironmentWindowPercent, false);
+    scaling.EnvironmentWindowMs = sConfigMgr->GetOption<uint32>(
+        "DungeonMaster.Scaling.Environment.WindowMs", scaling.EnvironmentWindowMs, false);
+    scaling.PetHitPercent = sConfigMgr->GetOption<float>(
+        "DungeonMaster.Scaling.Environment.PetHitPercent", scaling.PetHitPercent, false);
+    if (!Expedition::ValidateScalingSettings(scaling))
+    {
+        Settings.Enabled = false;
+        Settings.Rules.Valid = false;
+        LOG_ERROR("module", "DungeonMaster: invalid scaling settings; new challenges disabled");
+    }
+    auto& pursuit = Settings.Rules.Pursuit;
+    pursuit = Expedition::PursuitSettings{};
+    pursuit.AcquisitionRadius = Settings.Rules.AggroRadius;
+    pursuit.ScanIntervalMs = sConfigMgr->GetOption<uint32>(
+        "DungeonMaster.Pursuit.ScanIntervalMs", pursuit.ScanIntervalMs, false);
+    pursuit.RepathIntervalMs = sConfigMgr->GetOption<uint32>(
+        "DungeonMaster.Pursuit.RepathIntervalMs", pursuit.RepathIntervalMs, false);
+    pursuit.NoPathGraceMs = sConfigMgr->GetOption<uint32>(
+        "DungeonMaster.Pursuit.NoPathGraceMs", pursuit.NoPathGraceMs, false);
+    pursuit.SegmentLength = sConfigMgr->GetOption<float>(
+        "DungeonMaster.Pursuit.SegmentLength", pursuit.SegmentLength, false);
+    pursuit.SampleSpacing = sConfigMgr->GetOption<float>(
+        "DungeonMaster.Pursuit.SampleSpacing", pursuit.SampleSpacing, false);
+    pursuit.ClearanceMargin = sConfigMgr->GetOption<float>(
+        "DungeonMaster.Pursuit.ClearanceMargin", pursuit.ClearanceMargin, false);
+    pursuit.MinimumTravelScale = sConfigMgr->GetOption<float>(
+        "DungeonMaster.Pursuit.MinimumTravelScale", pursuit.MinimumTravelScale, false);
+    pursuit.MinimumBodyHeight = sConfigMgr->GetOption<float>(
+        "DungeonMaster.Pursuit.MinimumBodyHeight", pursuit.MinimumBodyHeight, false);
+    if (!Expedition::ValidPursuitSettings(pursuit))
+    {
+        Settings.Enabled = false;
+        Settings.Rules.Valid = false;
+        LOG_ERROR("module", "DungeonMaster: invalid pursuit settings; new challenges disabled");
+    }
     Settings.Rules.RecentEntryLimit = sDMConfig->GetRecentCreatureEntries();
     Settings.Rules.ItemChance = sDMConfig->GetItemChance();
     Settings.Rules.EliteChance = sDMConfig->GetEliteChance();
@@ -180,12 +314,27 @@ void LoadExpeditionSettings()
             p.Entry.MinAverageItemLevel = sConfigMgr->GetOption<float>(
                 key + "MinAverageILvl", p.Entry.MinAverageItemLevel, false);
             p.Entry.MinMemberItemLevel = sConfigMgr->GetOption<float>(key + "MinMemberILvl", 0, false);
-            p.Entry.MaxLevelSpread = byteOption("MaxLevelSpread", 79);
+            p.Entry.MaxLevelSpread = byteOption("MaxLevelSpread", p.Entry.MaxLevelSpread);
+            std::string gate = sConfigMgr->GetOption<std::string>(key + "GearGate", "LevelRelative", false);
+            if (gate == "Off")
+                p.Entry.GearGate = Expedition::GearGateMode::Off;
+            else if (gate == "ItemLevel")
+                p.Entry.GearGate = Expedition::GearGateMode::AbsoluteItemLevel;
+            else if (gate == "LevelRelative")
+                p.Entry.GearGate = Expedition::GearGateMode::LevelRelative;
+            else
+                p.Enabled = false;
+
+            p.Entry.MinAverageReadiness = sConfigMgr->GetOption<float>(
+                key + "MinAverageReadiness", p.Entry.MinAverageReadiness, false);
+            p.Entry.MinMemberReadiness = sConfigMgr->GetOption<float>(
+                key + "MinMemberReadiness", p.Entry.MinMemberReadiness, false);
+            p.Scaling = Settings.Rules.Scaling;
             p.Entry.MinParticipants = sConfigMgr->GetOption<uint32>(
                 key + "MinParticipants", p.Entry.MinParticipants, false);
             p.HealthMultiplier = sConfigMgr->GetOption<float>(key + "HealthMultiplier", p.HealthMultiplier, false);
             p.DamageMultiplier = sConfigMgr->GetOption<float>(key + "DamageMultiplier", p.DamageMultiplier, false);
-            p.GearReference = sConfigMgr->GetOption<float>(key + "GearReference", p.Entry.MinAverageItemLevel, false);
+            p.GearReference = sConfigMgr->GetOption<float>(key + "GearReference", p.GearReference, false);
             p.GearMin = sConfigMgr->GetOption<float>(key + "GearMinimum", p.GearMin, false);
             p.GearMax = sConfigMgr->GetOption<float>(key + "GearMaximum", p.GearMax, false);
             uint32 low = sConfigMgr->GetOption<uint32>(key + "LootMinILvl", p.LootMin, false);
@@ -195,9 +344,10 @@ void LoadExpeditionSettings()
 
             p.LootMin = uint16(std::min(low, 284u));
             p.LootMax = uint16(std::min(high, 284u));
+            p.AdaptiveLoot = sConfigMgr->GetOption<bool>(key + "AdaptiveLoot", true, false);
             p.BossDrops = byteOption("BossDrops", p.BossDrops);
             p.GoldCap = sConfigMgr->GetOption<uint32>(key + "GoldCapCopper", p.GoldCap, false);
-            if (!Expedition::ValidateProfile(p))
+            if (!Expedition::ValidateProfile(p) || !Expedition::ValidateGearGate(p.Entry))
             {
                 p.Enabled = false;
                 LOG_ERROR("module", "DungeonMaster: Invalid expedition profile {}{}; disabled", key, "");
@@ -228,6 +378,15 @@ void LoadExpeditionSettings()
             }
             Settings.Emblems[m][t] = emblem;
         }
+    for (auto& profiles : Settings.Profiles)
+        if (!Expedition::ValidateDifficultyOrder(profiles))
+        {
+            for (auto& profile : profiles)
+                profile.Enabled = false;
+
+            LOG_ERROR("module", "DungeonMaster: difficulties must increase health and damage "
+                "and share an iLvl reference");
+        }
 }
 
 Expedition::Profile GetExpeditionProfile(Expedition::Mode mode, Expedition::Tier tier)
@@ -247,7 +406,13 @@ Expedition::Profile GetExpeditionProfile(Expedition::Mode mode, Expedition::Tier
 std::string ExpeditionAdmissionFailure(Expedition::Profile const& profile, Expedition::Snapshot const& snapshot)
 {
     std::string failure = Expedition::AdmissionFailure(Settings.Rules.AdmissionMinimum, snapshot);
-    return failure.empty() ? Expedition::EntryFailure(profile, snapshot) : failure;
+    if (!failure.empty())
+        return failure;
+
+    if (!snapshot.GearValid && profile.Scaling.Curve == Expedition::GearCurve::EffectivePower)
+        return "The Dungeon Master cannot assess this group's equipment reference yet.";
+
+    return Expedition::EntryFailure(profile, snapshot);
 }
 
 bool IsExpeditionInstance(uint32 instanceId)
@@ -355,10 +520,54 @@ std::vector<Player*> CollectExpeditionMembers(Player* leader, std::string& failu
 Expedition::Snapshot SnapshotExpeditionMembers(std::vector<Player*> const& players)
 {
     std::vector<Expedition::Member> members;
+    std::vector<Gear::Assessment> equipment;
     for (Player* player : players)
-        members.push_back({player->GetLevel(), player->GetAverageItemLevelForDF()});
+    {
+        if (!player)
+            return {};
 
-    return Expedition::Summarize(members);
+        members.push_back({player->GetLevel(), player->GetAverageItemLevelForDF()});
+        equipment.push_back(Gear::AssessPlayerGear(player));
+    }
+    auto snapshot = Expedition::Summarize(members);
+    auto gear = Gear::Aggregate(equipment);
+    snapshot.GearValid = gear.Valid;
+    snapshot.AverageReadiness = gear.AverageReadiness;
+    snapshot.MinimumReadiness = gear.MinimumReadiness;
+    snapshot.OffensivePower = gear.OffensivePower;
+    snapshot.DurabilityPower = gear.DurabilityPower;
+    snapshot.GearFingerprint = gear.Fingerprint;
+    return snapshot;
+}
+
+std::string ExpeditionMemberFailure(Expedition::Profile const& profile, std::vector<Player*> const& members)
+{
+    for (Player* player : members)
+    {
+        if (!player)
+            return "A participant is no longer online.";
+
+        if (profile.Entry.GearGate == Expedition::GearGateMode::Off)
+            continue;
+
+        float raw = player->GetAverageItemLevelForDF();
+        if (raw < profile.Entry.MinMemberItemLevel)
+            return Acore::StringFormat("{} needs equipped iLvl {:.1f}; current {:.1f}.", player->GetName(),
+                profile.Entry.MinMemberItemLevel, raw);
+
+        if (profile.Entry.GearGate != Expedition::GearGateMode::LevelRelative
+            || profile.Entry.MinMemberReadiness <= 0)
+            continue;
+
+        auto gear = Gear::AssessPlayerGear(player);
+        if (!gear.Valid)
+            return Acore::StringFormat("{}: {}", player->GetName(), gear.Failure);
+
+        if (gear.Readiness < profile.Entry.MinMemberReadiness)
+            return Acore::StringFormat("{} needs gear readiness {:.1f}; current {:.1f} at level {}.",
+                player->GetName(), profile.Entry.MinMemberReadiness, gear.Readiness, player->GetLevel());
+    }
+    return {};
 }
 
 Session* DungeonMasterMgr::CreateExpedition(Player* leader, Expedition::Mode mode, Expedition::Tier tier,
@@ -378,6 +587,13 @@ Session* DungeonMasterMgr::CreateExpedition(Player* leader, Expedition::Mode mod
         error = "Random expeditions are disabled.";
     else
         error = ExpeditionAdmissionFailure(profile, snapshot);
+
+    if (profile.Enabled && Expedition::ValidateProfile(profile))
+    {
+        std::string memberFailure = ExpeditionMemberFailure(profile, players);
+        if (!memberFailure.empty())
+            error = memberFailure;
+    }
 
     if (!error.empty())
         return nullptr;
@@ -450,7 +666,8 @@ Session* DungeonMasterMgr::CreateExpedition(Player* leader, Expedition::Mode mod
     if (difficulties.empty())
         return nullptr;
 
-    Session* session = CreateSession(leader, difficulties.front().Id, themeId, mapId, true);
+    Session* session = CreateSession(leader, difficulties.front().Id, themeId, mapId,
+        true, nullptr, nullptr, nullptr, &profile);
     if (!session)
     {
         error = "Could not create your expedition.";
@@ -466,7 +683,8 @@ Session* DungeonMasterMgr::CreateExpedition(Player* leader, Expedition::Mode mod
     session->EffectiveLevel = uint8(std::round(snapshot.AverageLevel));
     session->LevelBandMin = session->EffectiveLevel;
     session->LevelBandMax = session->EffectiveLevel;
-    session->LootLimits = Expedition::ResolveLootBand(profile, session->EffectiveLevel);
+    session->LootLimits = Expedition::ResolveAdaptiveLootBand(profile, session->EffectiveLevel,
+        snapshot.AverageReadiness);
     session->Seed = seed;
     session->RunId = seed ? seed : 1;
     auto mapProfile = Expedition::FindMapProfile(mapId);
@@ -628,6 +846,9 @@ bool DungeonMasterMgr::TeleportExpeditionPlayer(Player* player, bool out, std::s
 
     if (!out)
     {
+        if (!RefreshScalingContext(*session, false, error))
+            return false;
+
         Group* group = player->GetGroup();
         if ((session->OriginalGroupGuid && (!group || group->GetGUID() != session->OriginalGroupGuid))
             || (!session->OriginalGroupGuid && group))

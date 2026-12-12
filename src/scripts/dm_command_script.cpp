@@ -9,6 +9,8 @@
 #include "DMConfig.h"
 #include "DMEncounterAI.h"
 #include "DMExpeditionRuntime.h"
+#include "DMGearAssessment.h"
+#include "DMPursuitRuntime.h"
 #include "DungeonMasterMgr.h"
 #include "Group.h"
 #include "Map.h"
@@ -35,6 +37,7 @@ public:
             { "rogue",         HandleRogue,         SEC_ADMINISTRATOR,  Console::Yes },
             { "start",         HandleStart,         SEC_ADMINISTRATOR,  Console::Yes },
             { "travel",        HandleTravel,        SEC_ADMINISTRATOR,  Console::Yes },
+            { "gear",          HandleGear,          SEC_GAMEMASTER,     Console::Yes },
             { "inspect",       HandleInspect,       SEC_GAMEMASTER,     Console::Yes },
             { "in",            HandleIn,            SEC_PLAYER,         Console::No  },
             { "out",           HandleOut,           SEC_PLAYER,         Console::No  },
@@ -98,6 +101,28 @@ public:
         return result;
     }
 
+    static bool HandleGear(ChatHandler* handler, std::string const& name)
+    {
+        Player* player = ObjectAccessor::FindPlayerByName(name);
+        if (!player)
+        {
+            handler->SendErrorMessage("The character must be online to assess equipped gear.");
+            return false;
+        }
+        auto gear = Gear::AssessPlayerGear(player);
+        if (!gear.Valid)
+        {
+            handler->SendErrorMessage("Equipment assessment failed: {}", gear.Failure);
+            return false;
+        }
+        handler->PSendSysMessage("{}: level={} class={} tree={} role={} iLvl={:.2f} readiness={:.2f} "
+            "offense={:.4f} durability={:.4f} expectedSlots={} equippedSlots={} fingerprint={}",
+            player->GetName(), gear.Level, gear.Class, gear.PrimaryTree, uint8(gear.CombatRole),
+            gear.RawAverageItemLevel, gear.Readiness, gear.OffensivePower, gear.DurabilityPower,
+            gear.ExpectedSlots, gear.EquippedSlots, gear.Fingerprint);
+        return true;
+    }
+
     static bool HandleInspect(ChatHandler* handler, uint32 id)
     {
         Session* session = sDungeonMasterMgr->GetSession(id);
@@ -109,6 +134,17 @@ public:
             id, session->Seed, session->MapId, session->InstanceId, uint32(session->RunProfile.RunMode),
             uint32(session->RunProfile.Difficulty), session->EffectiveLevel, session->RunSnapshot.AverageItemLevel,
             session->TotalMobs, session->TotalBosses, session->LootLimits.Minimum, session->LootLimits.Maximum);
+        auto const& scale = session->Scaling;
+        handler->PSendSysMessage("Scaling v{} epoch={}: ready={} groupReadiness={:.1f} minimum={:.1f} "
+            "offense={:.3f} durability={:.3f} HPgear={:.3f} damageGear={:.3f} HPbudget={:.3f} damageBudget={:.3f}",
+            scale.Version, scale.Epoch, scale.Valid, scale.AverageReadiness, scale.MinimumReadiness,
+            scale.OffensivePower, scale.DurabilityPower, scale.HealthGear, scale.DamageGear,
+            scale.Health, scale.Damage);
+        handler->PSendSysMessage("Acquisition={}yd; pursuit retains reachable targets; no-path grace={}ms; "
+            "entry readiness average={:.1f}/member={:.1f}; adaptive loot={}",
+            session->Rules.Pursuit.AcquisitionRadius, session->Rules.Pursuit.NoPathGraceMs,
+            session->RunProfile.Entry.MinAverageReadiness, session->RunProfile.Entry.MinMemberReadiness,
+            session->RunProfile.AdaptiveLoot);
         if (Map* map = sMapMgr->FindMap(session->MapId, session->InstanceId))
             for (auto const& actor : session->SpawnedCreatures)
                 if (actor.IsBoss)
@@ -129,6 +165,7 @@ public:
                             creature->GetFloatValue(UNIT_FIELD_MAXDAMAGE), creature->GetPositionX(),
                             creature->GetPositionY(), creature->GetPositionZ(), creature->GetOrientation());
                         handler->SendSysMessage(DescribePhasedEncounter(creature));
+                        handler->SendSysMessage(DescribeGeneratedPursuit(creature));
                     }
                 }
 
@@ -157,6 +194,7 @@ public:
                     handler->PSendSysMessage("Trash sample: guid={} entry={} faction={} react={} combat={}",
                         creature->GetGUID().GetRawValue(), creature->GetEntry(), creature->GetFaction(),
                         uint32(creature->GetReactState()), creature->IsInCombat() ? 1 : 0);
+                    handler->SendSysMessage(DescribeGeneratedPursuit(creature));
                 }
             }
         handler->PSendSysMessage("Loaded alive planned actors: {} hostile14={} aggressive={} gatedBosses={} anomalies={}; pendingRewardEvents={}",

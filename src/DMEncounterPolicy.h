@@ -48,6 +48,8 @@ struct MechanicDefinition
 
 std::vector<MechanicDefinition> const& EncounterMechanics();
 MechanicDefinition const& GetMechanic(Mechanic mechanic);
+// Multiply in wide arithmetic; invalid inputs fail closed and the final cast is always representable.
+int32_t ClampMechanicDamage(double baseDamage, double multiplier);
 
 struct EncounterSettings
 {

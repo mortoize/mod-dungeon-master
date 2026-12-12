@@ -6,8 +6,8 @@
 #ifndef ROGUELIKE_TYPES_H
 #define ROGUELIKE_TYPES_H
 
-#include "Define.h"
 #include "DMTypes.h"
+#include "Define.h"
 #include "ObjectGuid.h"
 #include "Position.h"
 
@@ -117,6 +117,7 @@ struct RoguelikeRun
 
     std::vector<RoguelikeAffix> ActiveAffixes;
     std::vector<RoguelikePlayerData> Players;
+    std::map<ObjectGuid, Gear::Assessment> GearHighWater;
 
     uint64  RunStartTime         = 0;
     uint64  TransitionStartTime  = 0;       // grace window for async teleport

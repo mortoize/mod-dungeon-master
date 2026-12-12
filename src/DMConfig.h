@@ -131,8 +131,8 @@ private:
     float _soloMultiplier  = 0.50f;
     float _eliteHealthMult = 2.0f;
     float _eliteDamageMult = 1.5f;
-    float _bossHealthMult  = 8.0f;
-    float _bossDamageMult  = 1.5f;
+    float _bossHealthMult  = 24.0f;
+    float _bossDamageMult  = 8.0f;
 
     // Rewards
     uint32 _baseGold    = 50000;
@@ -146,7 +146,7 @@ private:
     // Dungeon
     uint32 _bossCount       = 1;
     uint32 _eliteChance     = 20;
-    float  _aggroRadius     = 15.0f;
+    float  _aggroRadius     = 30.0f;
     uint32 _rareSpawnChance = 5;
     float  _rareHealthMult  = 4.0f;
     float  _rareDamageMult  = 2.0f;

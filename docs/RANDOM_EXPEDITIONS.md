@@ -1,3 +1,6 @@
+> Current combat/gating behavior is documented in [COMBAT_SCALING.md](COMBAT_SCALING.md).
+> The implementation below describes the earlier expedition foundation; formula3 replaces its gear cap and leash rules.
+
 # Random Expeditions
 
 This fork extends [trauntrow/mod-dungeon-master](https://github.com/trauntrow/mod-dungeon-master)

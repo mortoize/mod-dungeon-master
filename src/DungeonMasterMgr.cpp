@@ -13,7 +13,9 @@
 #include "DMConfig.h"
 #include "DMEncounterAI.h"
 #include "DMExpeditionRuntime.h"
+#include "DMGearAssessment.h"
 #include "DMPitEnvironment.h"
+#include "DMPursuitRuntime.h"
 #include "DMRewardService.h"
 #include "DatabaseEnv.h"
 #include "GameObject.h"
@@ -29,8 +31,8 @@
 #include "LootMgr.h"
 #include "Mail.h"
 #include "Map.h"
-#include "ModelIgnoreFlags.h"
 #include "MapMgr.h"
+#include "ModelIgnoreFlags.h"
 #include "MotionMaster.h"
 #include "ObjectMgr.h"
 #include "PathGenerator.h"
@@ -38,10 +40,12 @@
 #include "PublicEncounterHazards.h"
 #include "Random.h"
 #include "RoguelikeMgr.h"
+#include "ScriptMgr.h"
 #include "SpellAuraEffects.h"
 #include "SpellAuras.h"
 #include "StringFormat.h"
 #include "TemporarySummon.h"
+#include "Timer.h"
 #include "World.h"
 #include "WorldSession.h"
 
@@ -102,123 +106,130 @@ private:
 };
 }
 
-// Aggressive AI for DM-spawned creatures; patrols 5 yd radius, active aggro, hooks JustDied for loot
+// Every generated combat role shares the run-owned acquisition and safe-route controller.
 class DungeonMasterCreatureAI : public CreatureAI
 {
 public:
-    explicit DungeonMasterCreatureAI(Creature* creature)
-        : CreatureAI(creature), _patrolStarted(false), _aggroScanTimer(0) {}
+    explicit DungeonMasterCreatureAI(Creature* creature) : CreatureAI(creature), _pursuit(creature) { }
 
-    void Reset() override { (void)NormalizeGeneratedCombatActor(me); }
-
-    // Active aggro detection — overrides the default which has many silent skips
-    void MoveInLineOfSight(Unit* who) override
+    void Reset() override
     {
-        if (!who || !me->IsAlive() || me->IsInCombat() || me->HasReactState(REACT_PASSIVE))
+        CreatureAI* expected = this;
+        Creature* actor = NormalizeGeneratedCombatActor(me);
+        if (!actor || actor->AI() != expected)
             return;
 
-        if (!who->IsPlayer())
-            return;
-
-        Player* player = who->ToPlayer();
-        if (!player || !player->IsAlive() || player->IsGameMaster())
-            return;
-
-        Session* session = sDungeonMasterMgr->GetSessionByInstance(me->GetInstanceId());
-        float aggroRange = session ? session->Rules.AggroRadius : 15.0f;
-        if (me->IsWithinDistInMap(player, aggroRange)
-            && me->IsHostileTo(player)
-            && me->IsWithinLOSInMap(player))
-        {
-            me->SetInCombatWith(player);
-            player->SetInCombatWith(me);
-            me->AddThreat(player, 1.0f);
-            AttackStart(player);
-        }
+        sDungeonMasterMgr->FinishActorPull(actor);
+        _pursuit.Reset(actor);
     }
 
-    void UpdateAI(uint32 diff) override
+    void MoveInLineOfSight(Unit*) override
     {
-        Expedition::VisualScaleLimit visual;
-        if (me->IsInCombat() && sDungeonMasterMgr->GetOwnedVisual(me->GetGUID(), me->GetInstanceId(), visual)
-            && visual.MovementRadius > 0 && me->GetExactDist2d(me->GetHomePosition().GetPositionX(), me->GetHomePosition().GetPositionY()) > visual.MovementRadius)
-        {
-            EnterEvadeMode(EVADE_REASON_BOUNDARY);
-            return;
-        }
-
-        if (!UpdateVictim())
-        {
-            // Start random patrol movement when idle
-            if (!_patrolStarted && me->IsAlive())
-            {
-                me->GetMotionMaster()->MoveIdle();
-                _patrolStarted = true;
-            }
-
-            // Fallback aggro scan every 1 second for cases where MoveInLineOfSight
-            // doesn't fire (inactive grids, summoned creature edge cases)
-            _aggroScanTimer += diff;
-            if (_aggroScanTimer >= 1000 && me->IsAlive())
-            {
-                _aggroScanTimer = 0;
-                Session* session = sDungeonMasterMgr->GetSessionByInstance(me->GetInstanceId());
-                float aggroRange = session ? session->Rules.AggroRadius : 15.0f;
-
-                Map::PlayerList const& players = me->GetMap()->GetPlayers();
-                float closest = aggroRange;
-                Player* target = nullptr;
-
-                for (auto const& itr : players)
-                {
-                    Player* p = itr.GetSource();
-                    if (!p || !p->IsAlive() || p->IsGameMaster())
-                        continue;
-
-                    float dist = me->GetDistance(p);
-                    if (dist < closest
-                        && me->IsHostileTo(p)
-                        && me->IsWithinLOSInMap(p))
-                    {
-                        closest = dist;
-                        target = p;
-                    }
-                }
-
-                if (target)
-                {
-                    me->SetInCombatWith(target);
-                    target->SetInCombatWith(me);
-                    me->AddThreat(target, 1.0f);
-                    AttackStart(target);
-                }
-            }
-            return;
-        }
-        DoMeleeAttackIfReady();
+        if (me->IsAlive() && !me->HasReactState(REACT_PASSIVE))
+            if (Unit* target = _pursuit.Acquire(me))
+                AttackStart(target);
     }
 
-    // Generated actors use the normal boundary/no-path reset rules.
-    void EnterEvadeMode(EvadeReason why) override
+    void AttackStart(Unit* target) override
     {
-        _patrolStarted = false;
-        CreatureAI::EnterEvadeMode(why);
+        if (!_pursuit.AllowsTarget(me, target, false))
+            return;
+
+        Creature* actor = me;
+        Map* map = actor->GetMap();
+        ObjectGuid guid = actor->GetGUID();
+        CreatureAI* expected = this;
+        if (!actor->Attack(target, true))
+            return;
+
+        if (map->GetCreature(guid) != actor || actor->AI() != expected)
+            return;
+
+        _pursuit.Update(actor, actor->GetVictim(), false);
     }
+
+    void JustEngagedWith(Unit*) override
+    {
+        Creature* actor = me;
+        Map* map = actor->GetMap();
+        ObjectGuid guid = actor->GetGUID();
+        CreatureAI* expected = this;
+        bool prepared = sDungeonMasterMgr->PrepareActorPull(actor);
+        if (map->GetCreature(guid) != actor || actor->AI() != expected)
+            return;
+
+        if (!prepared)
+            EnterEvadeMode(EVADE_REASON_OTHER);
+    }
+
+    void UpdateAI(uint32) override
+    {
+        Creature* actor = me;
+        Map* map = actor->GetMap();
+        ObjectGuid guid = actor->GetGUID();
+        CreatureAI* expected = this;
+        bool victim = UpdateVictim();
+        if (map->GetCreature(guid) != actor || actor->AI() != expected)
+            return;
+
+        if (!victim)
+        {
+            MoveInLineOfSight(nullptr);
+            return;
+        }
+        auto action = _pursuit.Update(actor, actor->GetVictim(), false);
+        if (map->GetCreature(guid) != actor || actor->AI() != expected)
+            return;
+
+        if (action == PursuitAction::ResetNoPath || action == PursuitAction::LostRun)
+        {
+            EnterEvadeMode(action == PursuitAction::ResetNoPath ? EVADE_REASON_NO_PATH : EVADE_REASON_OTHER);
+            return;
+        }
+        if (action == PursuitAction::Melee)
+            DoMeleeAttackIfReady();
+    }
+
+    void EvadeTimerExpired() override
+    {
+        // Native template flags must not teleport generated trash through a closed gate.
+        me->SetCannotReachTarget();
+    }
+
+    void EnterEvadeMode(EvadeReason why = EVADE_REASON_OTHER) override
+    {
+        Creature* actor = me;
+        Map* map = actor->GetMap();
+        ObjectGuid guid = actor->GetGUID();
+        CreatureAI* expected = this;
+        actor->SetCannotReachTarget();
+        if (!_EnterEvadeMode(why) || map->GetCreature(guid) != actor || actor->AI() != expected)
+            return;
+
+        Reset();
+        if (map->GetCreature(guid) != actor || actor->AI() != expected)
+            return;
+
+        sScriptMgr->OnUnitEnterEvadeMode(actor, why);
+        if (map->GetCreature(guid) != actor || actor->AI() != expected)
+            return;
+
+        _pursuit.ReturnHome(actor, why);
+    }
+
+    void JustReachedHome() override { _pursuit.ReachedHome(me); }
 
     void JustDied(Unit* killer) override
     {
+        sDungeonMasterMgr->FinishActorPull(me);
+        _pursuit.Reset(me);
         CreatureAI::JustDied(killer);
-        // NOTE: Do NOT call FillCreatureLoot here.  JustDied fires inside
-        // setDeathState / Unit::Kill, and the core will clear creature->loot
-        // and remove UNIT_DYNFLAG_LOOTABLE after we return.  Loot is filled
-        // later from HandleCreatureDeath (OnUnitDeath hook) which fires
-        // AFTER the core's death processing is finished.
+        // The post-death hook fills loot after the core finishes clearing the old loot state.
         sDungeonMasterMgr->OnCreatureDeathHook(me);
     }
 
 private:
-    bool   _patrolStarted;
-    uint32 _aggroScanTimer;
+    GeneratedPursuit _pursuit;
 };
 
 // ---------------------------------------------------------------------------
@@ -474,35 +485,28 @@ void DungeonMasterMgr::LoadClassLevelStats()
 {
     _classLevelStats.clear();
 
-    QueryResult result = WorldDatabase.Query(
-        "SELECT level, class, basehp0, damage_base, basearmor, attackpower "
-        "FROM creature_classlevelstats "
-        "WHERE level > 0 AND level <= 83 "
-        "ORDER BY class, level");
-
-    if (!result)
-    {
-        LOG_WARN("module", "DungeonMaster: creature_classlevelstats not found — "
-                 "creature scaling will use template defaults.");
-        return;
-    }
-
     uint32 count = 0;
-    do
-    {
-        Field* f = result->Fetch();
-        uint8  level     = f[0].Get<uint8>();
-        uint8  unitClass = f[1].Get<uint8>();
-        ClassLevelStatEntry e;
-        e.BaseHP       = std::max(1u, f[2].Get<uint32>());
-        e.BaseDamage   = std::max(1.0f, f[3].Get<float>());
-        e.BaseArmor    = f[4].Get<uint32>();
-        e.AttackPower  = f[5].Get<uint32>();
-        _classLevelStats[{unitClass, level}] = e;
-        ++count;
-    } while (result->NextRow());
+    for (uint8 unitClass : {1, 2, 4, 8})
+        for (uint8 level = 1; level <= 83; ++level)
+        {
+            auto native = sObjectMgr->GetCreatureBaseStats(level, unitClass);
+            if (!native || native->BaseHealth[0] <= 1 || native->BaseDamage[0] <= 0)
+                continue;
 
-    LOG_INFO("module", "DungeonMaster: {} class-level stat entries cached.", count);
+            ClassLevelStatEntry entry;
+            for (uint8 expansion = 0; expansion < 3; ++expansion)
+            {
+                entry.ExpansionHealth[expansion] = native->BaseHealth[expansion];
+                entry.ExpansionDamage[expansion] = native->BaseDamage[expansion];
+            }
+            entry.BaseHP = native->BaseHealth[0];
+            entry.BaseDamage = native->BaseDamage[0];
+            entry.BaseArmor = uint32(native->BaseArmor);
+            entry.AttackPower = native->AttackPower;
+            _classLevelStats[{unitClass, level}] = entry;
+            ++count;
+        }
+    LOG_INFO("module", "DungeonMaster: {} target-level class stat entries cached.", count);
 }
 
 // Look up cached base stats
@@ -660,7 +664,8 @@ CreatureAI* CreateGeneratedTrashAI(Creature* creature)
 Session* DungeonMasterMgr::CreateSession(Player* leader, uint32 difficultyId,
                                           uint32 themeId, uint32 mapId,
                                           bool scaleToParty, DifficultyTier const* difficultySnapshot,
-                                          Theme const* themeSnapshot, Expedition::RunRules const* rulesSnapshot)
+                                          Theme const* themeSnapshot, Expedition::RunRules const* rulesSnapshot,
+                                          Expedition::Profile const* profileSnapshot)
 {
     if (!RewardServiceReady())
         return nullptr;
@@ -687,15 +692,20 @@ Session* DungeonMasterMgr::CreateSession(Player* leader, uint32 difficultyId,
     s.MechanicCatalog = AvailableEncounterMechanics();
     s.EncounterRules = GetExpeditionSettings().EncounterRules;
     s.GeometryRules = GetExpeditionSettings().GeometryRules;
-    s.RunProfile = Expedition::DefaultProfile(Expedition::Mode::Party, Expedition::Tier::Normal);
-    s.RunProfile.HealthMultiplier = diff->HealthMultiplier;
-    s.RunProfile.DamageMultiplier = diff->DamageMultiplier;
-    s.RunProfile.Entry.MinParticipants = 1;
+    Group* sourceGroup = leader->GetGroup();
+    Expedition::Mode runMode = Expedition::ModeForGroup(sourceGroup && sourceGroup->isRaidGroup(),
+        sourceGroup ? uint8(sourceGroup->GetRaidDifficulty()) : 0);
+
+    s.RunProfile = profileSnapshot ? *profileSnapshot : GetExpeditionProfile(runMode, Expedition::Tier::Normal);
+    s.RunProfile.Scaling = s.Rules.Scaling;
+    if (!profileSnapshot)
+    {
+        s.RunProfile.HealthMultiplier = diff->HealthMultiplier;
+        s.RunProfile.DamageMultiplier = diff->DamageMultiplier;
+    }
     if (!rulesSnapshot)
-        s.Rules.Emblems = GetExpeditionSettings().Emblems[0][0];
+        s.Rules.Emblems = GetExpeditionSettings().Emblems[uint32(s.RunProfile.RunMode)][0];
     s.Rules.LegacyRewardMultiplier = diff->RewardMultiplier;
-    s.RunProfile.LootMin = 1;
-    s.RunProfile.LootMax = 284;
     s.SelectedTheme = *theme;
     s.Seed = (uint64(rand32()) << 32) | rand32();
     s.RunId = s.Seed ? s.Seed : 1;
@@ -713,33 +723,12 @@ Session* DungeonMasterMgr::CreateSession(Player* leader, uint32 difficultyId,
     s.TimeLimit = s.Rules.TimeLimitSeconds;
 
 
-    if (scaleToParty)
-    {
-        // Scale to party: creatures match the player/group level,
-        // clamped to the difficulty tier's range.
-        s.EffectiveLevel = ComputeEffectiveLevel(leader);
-
-        uint8 band = sDMConfig->GetLevelBand();
-        s.LevelBandMin = (s.EffectiveLevel > band) ? (s.EffectiveLevel - band) : 1;
-        s.LevelBandMax = std::min<uint8>(s.EffectiveLevel + band, 83);
-
-        // Clamp to tier so the correct creature templates are selected
-        s.LevelBandMin = std::max(s.LevelBandMin, diff->MinLevel);
-        s.LevelBandMax = std::min(s.LevelBandMax, diff->MaxLevel);
-    }
-    else
-    {
-        // Use tier's natural level range — no party scaling.
-        // EffectiveLevel = midpoint of the tier; band = full tier range.
-        s.EffectiveLevel = static_cast<uint8>((uint16(diff->MinLevel) + uint16(diff->MaxLevel)) / 2);
-        s.LevelBandMin   = diff->MinLevel;
-        s.LevelBandMax   = diff->MaxLevel;
-    }
-
-    // Ensure min <= max after clamping (edge case: player level far outside tier)
-    if (s.LevelBandMin > s.LevelBandMax)
-        s.LevelBandMin = s.LevelBandMax;
-
+    // Every player-facing DM mode follows the enrolled players. Source tier ranges
+    // remain appearance filters; they must never select the combat target level.
+    s.ScaleToParty = true;
+    s.EffectiveLevel = ComputeEffectiveLevel(leader);
+    s.LevelBandMin = s.EffectiveLevel;
+    s.LevelBandMax = s.EffectiveLevel;
 
     PlayerSessionData ld;
     ld.PlayerGuid  = leader->GetGUID();
@@ -789,14 +778,18 @@ Session* DungeonMasterMgr::CreateSession(Player* leader, uint32 difficultyId,
             members.push_back({player->GetLevel(), player->GetAverageItemLevelForDF()});
 
     s.RunSnapshot = Expedition::Summarize(members);
-    s.LootLimits = Expedition::ResolveLootBand(s.RunProfile, s.EffectiveLevel);
+    std::string scalingError;
+    if (!RefreshScalingContext(s, true, scalingError))
+        return nullptr;
+
+    s.LootLimits = Expedition::ResolveAdaptiveLootBand(s.RunProfile, s.EffectiveLevel, s.RunSnapshot.AverageReadiness);
     _activeSessions[s.SessionId] = s;
     for (const auto& pd : s.Players)
         _playerToSession[pd.PlayerGuid] = s.SessionId;
 
     LOG_INFO("module", "DungeonMaster: Session {} — leader {}, party {}, template tier {}, preliminary band {}-{}, scale={}",
         s.SessionId, leader->GetName(), s.Players.size(),
-        diff->Name, s.LevelBandMin, s.LevelBandMax, scaleToParty ? "party" : "tier");
+        diff->Name, s.LevelBandMin, s.LevelBandMax, "party");
 
     return &_activeSessions[s.SessionId];
 }
@@ -852,6 +845,14 @@ bool DungeonMasterMgr::StartDungeon(Session* session, std::string* failure)
         return reject("rules", "The expedition's configuration is unavailable.");
     if (!RewardServiceReady())
         return reject("reward-service", "Persistent challenge rewards are unavailable. Please try again later.");
+
+    std::string scalingError;
+    if (!RefreshScalingContext(*session, true, scalingError))
+        return reject("scaling", scalingError);
+
+    std::string admissionFailure = Expedition::EntryFailure(session->RunProfile, session->RunSnapshot);
+    if (!admissionFailure.empty())
+        return reject("admission", admissionFailure);
 
     std::string phaseFailure = Expedition::ValidateEncounterSettings(session->EncounterRules);
     if (!phaseFailure.empty())
@@ -941,6 +942,10 @@ bool DungeonMasterMgr::StartDungeon(Session* session, std::string* failure)
 bool DungeonMasterMgr::TeleportPartyIn(Session* session)
 {
     if (!session || !session->PreflightComplete) return false;
+    std::string scalingError;
+    if (!RefreshScalingContext(*session, true, scalingError))
+        return false;
+
     const DungeonInfo* dg = sDMConfig->GetDungeon(session->MapId);
     auto profile = Expedition::FindMapProfile(session->MapId);
     if (!dg && !profile)
@@ -1389,7 +1394,12 @@ bool DungeonMasterMgr::ConfigureActorBudget(Session const& session, SpawnedCreat
         : actor.IsRare ? session.Rules.RareHealthMultiplier : actor.IsElite ? session.Rules.EliteHealthMultiplier : 1;
     float damage = actor.IsBoss ? session.Rules.BossDamageMultiplier
         : actor.IsRare ? session.Rules.RareDamageMultiplier : actor.IsElite ? session.Rules.EliteDamageMultiplier : 1;
-    float armor = 1;
+    if (actor.IsBoss)
+    {
+        hp *= Expedition::GroupBossLevelFactor(session.RunProfile, session.RunSnapshot, true);
+        damage *= Expedition::GroupBossLevelFactor(session.RunProfile, session.RunSnapshot, false);
+    }
+    float armor = session.Rules.Scaling.BaseArmorMultiplier;
     if (session.RoguelikeRunId)
     {
         float hpAffix = 1, damageAffix = 1, eliteAffix = 1;
@@ -1397,11 +1407,17 @@ bool DungeonMasterMgr::ConfigureActorBudget(Session const& session, SpawnedCreat
             hpAffix, damageAffix, eliteAffix);
         hp *= hpAffix;
         damage *= damageAffix;
-        armor = sRoguelikeMgr->GetTierArmorMultiplier(session.RoguelikeRunId);
+        armor *= sRoguelikeMgr->GetTierArmorMultiplier(session.RoguelikeRunId);
     }
+    actor.Level = std::min<uint8>(83, session.EffectiveLevel
+        + (actor.IsBoss ? session.Rules.Scaling.BossLevelOffset : 0));
     Expedition::ActorBaseStats base;
-    if (auto stats = GetBaseStatsForLevel(prototype->unit_class, actor.Level))
-        base = {true, float(stats->BaseHP), stats->BaseDamage, float(stats->AttackPower), stats->BaseArmor};
+    if (auto stats = GetBaseStatsForLevel(session.Rules.Scaling.CanonicalUnitClass, actor.Level))
+        base = Expedition::TargetLevelBaseStats(actor.Level, stats->ExpansionHealth, stats->ExpansionDamage,
+            float(stats->AttackPower), stats->BaseArmor, session.Rules.Scaling.ExpansionTransitionLevels);
+
+    if (!base.Available)
+        return false;
 
     auto budget = Expedition::BuildActorBudget(actor.Level, base, CalculateHealthMultiplier(&session) * hp,
         CalculateDamageMultiplier(&session) * damage, armor);
@@ -2369,9 +2385,10 @@ uint32 DungeonMasterMgr::SelectRewardItem(uint8 level, uint8 quality, uint32 pla
 
         for (const auto& ri : _rewardItems)
         {
-            if (recipient && (recipient->CanUseItem(sObjectMgr->GetItemTemplate(ri.Entry)) != EQUIP_ERR_OK
-                || (sObjectMgr->GetItemTemplate(ri.Entry)->GetSkill()
-                    && !recipient->HasSkill(sObjectMgr->GetItemTemplate(ri.Entry)->GetSkill()))))
+            auto prototype = sObjectMgr->GetItemTemplate(ri.Entry);
+            if (!prototype || (recipient && (recipient->CanUseItem(prototype) != EQUIP_ERR_OK
+                || (prototype->GetSkill() && !recipient->HasSkill(prototype->GetSkill()))
+                || !Gear::IsUsefulEquipment(recipient, prototype))))
                 continue;
 
             if (session && !Expedition::AllowsItem(
@@ -2499,7 +2516,9 @@ uint32 DungeonMasterMgr::SelectLootItem(uint8 level, uint8 minQuality, uint8 max
                 for (auto const& participant : session->Players)
                     if (Player* member = ObjectAccessor::FindPlayer(participant.PlayerGuid); member && prototype
                         && member->CanUseItem(prototype) == EQUIP_ERR_OK
-                        && (!prototype->GetSkill() || member->HasSkill(prototype->GetSkill())))
+                        && (!prototype->GetSkill() || member->HasSkill(prototype->GetSkill()))
+                        && ((prototype->Class != ITEM_CLASS_WEAPON && prototype->Class != ITEM_CLASS_ARMOR)
+                            || Gear::IsUsefulEquipment(member, prototype)))
                         usable = true;
 
                 if (!usable)
@@ -3147,13 +3166,21 @@ bool DungeonMasterMgr::ScaleSummonedCreature(Creature* creature, Session* sessio
     }
     uint8 level = session->EffectiveLevel;
     creature->SetLevel(level);
-    auto stats = GetBaseStatsForLevel(creature->GetCreatureTemplate()->unit_class, level);
-    uint32 health = uint32(std::clamp<double>((stats ? float(stats->BaseHP) : 100.0f * level)
-        * CalculateHealthMultiplier(session), 1, UINT32_MAX));
-    SetGeneratedVitalStats(creature, health, stats ? stats->BaseArmor : 0);
-    float baseDamage = stats ? (stats->BaseDamage + float(stats->AttackPower) / 14) * 2 : float(level);
-    float damage = std::max(1.0f, baseDamage * CalculateDamageMultiplier(session));
-    SetGeneratedWeaponDamage(creature, damage, damage * 1.15f);
+    auto stats = GetBaseStatsForLevel(session->Rules.Scaling.CanonicalUnitClass, level);
+    if (!stats)
+        return false;
+
+    auto base = Expedition::TargetLevelBaseStats(level, stats->ExpansionHealth, stats->ExpansionDamage,
+        float(stats->AttackPower), stats->BaseArmor, session->Rules.Scaling.ExpansionTransitionLevels);
+    auto budget = Expedition::BuildActorBudget(level, base,
+        CalculateHealthMultiplier(session), CalculateDamageMultiplier(session),
+        session->Rules.Scaling.BaseArmorMultiplier);
+    if (!base.Available || !budget.Valid)
+        return false;
+
+    uint32 health = budget.Health;
+    SetGeneratedVitalStats(creature, health, budget.Armor);
+    SetGeneratedWeaponDamage(creature, budget.DamageMinimum, budget.DamageMaximum);
     for (uint8 school = SPELL_SCHOOL_HOLY; school < MAX_SPELL_SCHOOL; ++school)
         creature->SetResistance(SpellSchools(school), 0);
 
@@ -3437,43 +3464,388 @@ std::vector<LeaderboardEntry> DungeonMasterMgr::GetOverallLeaderboard(uint32 lim
     return entries;
 }
 
-// Scaling multipliers
-float DungeonMasterMgr::CalculateHealthMultiplier(const Session* s) const
+bool DungeonMasterMgr::HasFrozenScalingActors(Session const& session, ObjectGuid excluding) const
 {
-    if (!s) return 1.0f;
-    if (s->ExpeditionRun)
-        return Expedition::HealthMultiplier(s->RunProfile, s->RunSnapshot);
+    Map* map = sMapMgr->FindMap(session.MapId, session.InstanceId);
+    if (!map)
+        return false;
 
-    float base = s->RunProfile.HealthMultiplier;
-    uint32 n   = s->Players.size();
-    float mult;
-    if (n <= 1) mult = base * s->Rules.SoloMultiplier;
-    else        mult = base * (1.0f + (n - 1) * s->Rules.PerPlayerHealth);
+    std::lock_guard<std::mutex> guard(_ownedMutex);
+    for (auto const& [key, owned] : _ownedCreatures)
+        if (owned.PullActive && owned.Identity.Run == session.RunId && key.second != excluding)
+            if (Creature* creature = map->GetCreature(key.second);
+                creature && creature->IsAlive() && creature->IsInCombat())
+                return true;
 
-    // Roguelike tier scaling
-    if (s->RoguelikeRunId != 0)
-        mult *= sRoguelikeMgr->GetTierHealthMultiplier(s->RoguelikeRunId);
-
-    return mult;
+    return false;
 }
 
-float DungeonMasterMgr::CalculateDamageMultiplier(const Session* s) const
+bool DungeonMasterMgr::HasActiveScalingPull(Session const& session) const
 {
-    if (!s) return 1.0f;
-    if (s->ExpeditionRun)
-        return Expedition::DamageMultiplier(s->RunProfile, s->RunSnapshot);
+    Map* map = sMapMgr->FindMap(session.MapId, session.InstanceId);
+    if (!map)
+        return false;
 
-    float base = s->RunProfile.DamageMultiplier;
-    uint32 n   = s->Players.size();
-    float mult;
-    if (n <= 1) mult = base * s->Rules.SoloMultiplier;
-    else        mult = base * (1.0f + (n - 1) * s->Rules.PerPlayerDamage);
+    for (auto const& participant : session.Players)
+        if (Player* player = ObjectAccessor::FindPlayer(participant.PlayerGuid);
+            player && Expedition::SameInstance(session.MapId, session.InstanceId,
+                player->GetMapId(), player->GetInstanceId())
+                && player->IsInCombat())
+            return true;
 
-    // Roguelike tier scaling
-    if (s->RoguelikeRunId != 0)
-        mult *= sRoguelikeMgr->GetTierDamageMultiplier(s->RoguelikeRunId);
+    for (auto const& actor : session.SpawnedCreatures)
+        if (actor.PullActive)
+            if (Creature* creature = map->GetCreature(actor.Guid);
+                creature && creature->IsAlive() && creature->IsInCombat())
+                return true;
 
-    return mult;
+    return false;
+}
+
+bool DungeonMasterMgr::RefreshScalingContext(Session& session, bool requireOnline, std::string& error)
+{
+    if (!Expedition::ValidateScalingSettings(session.RunProfile.Scaling))
+    {
+        error = "The combat scaling configuration is invalid.";
+        return false;
+    }
+    std::vector<Gear::Assessment> gear;
+    float levels = 0;
+    float itemLevels = 0;
+    uint8 minimumLevel = 80;
+    uint8 maximumLevel = 1;
+    bool sourceBacked = true;
+    bool engaged = HasFrozenScalingActors(session);
+    for (auto& participant : session.Players)
+    {
+        Gear::Assessment current;
+        bool online = false;
+        if (participant.ReturnAllowed)
+            if (Player* player = ObjectAccessor::FindPlayer(participant.PlayerGuid))
+            {
+                online = true;
+                current = Gear::AssessPlayerGear(player);
+                participant.GearSourceBacked = current.Valid;
+                if (!current.Valid && session.RunProfile.Scaling.Curve != Expedition::GearCurve::EffectivePower)
+                {
+                    current.Level = player->GetLevel();
+                    current.Class = player->getClass();
+                    current.RawAverageItemLevel = player->GetAverageItemLevelForDF();
+                    current.Valid = current.Level && current.Level <= 80
+                        && std::isfinite(current.RawAverageItemLevel) && current.RawAverageItemLevel >= 0;
+                    current.OffensivePower = current.DurabilityPower = 1;
+                    current.Readiness = 0;
+                    if (current.Valid)
+                        current.Fingerprint = Gear::MixFingerprint(player->GetGUID().GetRawValue(),
+                            (uint64(current.Level) << 32) | uint64(current.RawAverageItemLevel * 1000));
+                }
+            }
+        if (online && !current.Valid)
+        {
+            error = "A participant's equipped gear could not be verified: " + current.Failure;
+            return false;
+        }
+        sourceBacked = sourceBacked && participant.GearSourceBacked;
+        if (current.Valid && participant.GearHighWater.Valid
+            && !Expedition::GearReferenceLevelAllowed(participant.GearHighWater.Level, current.Level))
+        {
+            error = "A participant's level decreased below the captured Dungeon Master reference.";
+            return false;
+        }
+        if (engaged && current.Valid && participant.GearHighWater.Valid
+            && current.Level > participant.GearHighWater.Level)
+            current = participant.GearHighWater;
+
+        if ((!current.Valid && requireOnline && participant.ReturnAllowed)
+            || (!current.Valid && !participant.GearHighWater.Valid))
+        {
+            error = "Every enrolled member needs a valid equipment assessment: " + current.Failure;
+            return false;
+        }
+        participant.GearHighWater = Expedition::MergeGearHighWater(participant.GearHighWater, current);
+        if (session.RoguelikeRunId)
+            participant.GearHighWater = sRoguelikeMgr->PreserveGearHighWater(session.RoguelikeRunId,
+                participant.PlayerGuid, participant.GearHighWater);
+
+        gear.push_back(participant.GearHighWater);
+        levels += participant.GearHighWater.Level;
+        itemLevels += participant.GearHighWater.RawAverageItemLevel;
+        minimumLevel = std::min(minimumLevel, participant.GearHighWater.Level);
+        maximumLevel = std::max(maximumLevel, participant.GearHighWater.Level);
+        if (!engaged)
+            participant.PullGear = participant.GearHighWater;
+    }
+    auto aggregate = Gear::Aggregate(gear);
+    if (!aggregate.Valid || aggregate.Members != session.Players.size())
+    {
+        error = "The complete expedition equipment snapshot could not be verified.";
+        return false;
+    }
+    auto& snapshot = session.RunSnapshot;
+    snapshot.GearValid = sourceBacked;
+    snapshot.AverageReadiness = aggregate.AverageReadiness;
+    snapshot.MinimumReadiness = aggregate.MinimumReadiness;
+    snapshot.OffensivePower = aggregate.OffensivePower;
+    snapshot.DurabilityPower = aggregate.DurabilityPower;
+    snapshot.GearFingerprint = aggregate.Fingerprint;
+    snapshot.AverageItemLevel = itemLevels / aggregate.Members;
+    snapshot.Participants = aggregate.Members;
+    if (!engaged)
+    {
+        snapshot.AverageLevel = levels / aggregate.Members;
+        snapshot.MinimumLevel = minimumLevel;
+        snapshot.MaximumLevel = maximumLevel;
+        session.EffectiveLevel = std::max(session.EffectiveLevel,
+            uint8(std::clamp(std::round(snapshot.AverageLevel), 1.0f, 80.0f)));
+    }
+    auto context = Expedition::MakeScalingContext(session.RunProfile, snapshot, session.Scaling.Epoch);
+    if (!context.Valid)
+    {
+        error = "The expedition combat budget could not be verified.";
+        return false;
+    }
+    if (!session.Scaling.Valid || context.Fingerprint != session.Scaling.Fingerprint
+        || context.Level != session.Scaling.Level)
+        ++context.Epoch;
+
+    session.Scaling = context;
+    return true;
+}
+
+bool DungeonMasterMgr::PrepareActorPull(Creature* creature)
+{
+    if (!creature || !creature->IsAlive() || !IsExpeditionInstance(creature->GetInstanceId()))
+        return false;
+
+    std::lock_guard<std::recursive_mutex> guard(_sessionMutex);
+    Session* session = GetSessionByInstance(creature->GetInstanceId());
+    Expedition::ActorIdentity identity;
+    if (!session || !session->IsActive() || !Expedition::SameInstance(session->MapId, session->InstanceId,
+        creature->GetMapId(), creature->GetInstanceId())
+        || !GetOwnedIdentity(creature->GetGUID(), creature->GetInstanceId(), identity)
+        || !Expedition::Owns(identity, session->RunId, creature->GetMapId(), creature->GetInstanceId())
+        || identity.Role == Expedition::ActorRole::Environment)
+        return false;
+
+    SpawnedCreature* actor = nullptr;
+    for (auto& candidate : session->SpawnedCreatures)
+        if (candidate.Guid == creature->GetGUID())
+        {
+            actor = &candidate;
+            break;
+        }
+    if (actor && actor->PullActive)
+        return true;
+
+    if (!actor)
+    {
+        std::lock_guard<std::mutex> ownedGuard(_ownedMutex);
+        auto owned = _ownedCreatures.find({creature->GetInstanceId(), creature->GetGUID()});
+        if (owned != _ownedCreatures.end() && owned->second.PullActive)
+            return true;
+    }
+    bool firstActor = !HasFrozenScalingActors(*session, creature->GetGUID());
+    std::string error;
+    if (!RefreshScalingContext(*session, false, error))
+        return false;
+
+    if (firstActor)
+        for (auto& participant : session->Players)
+            participant.PullGear = participant.GearHighWater;
+
+    SpawnedCreature transient;
+    if (!actor)
+    {
+        transient.Entry = creature->GetEntry();
+        transient.Level = session->EffectiveLevel;
+        transient.Identity = identity;
+        actor = &transient;
+    }
+    if (!ConfigureActorBudget(*session, *actor))
+        return false;
+
+    uint32 health = Expedition::RebudgetHealth(creature->GetHealth(), creature->GetMaxHealth(),
+        actor->MaximumHealth, true);
+    creature->SetLevel(actor->Level);
+    SetGeneratedVitalStats(creature, actor->MaximumHealth, actor->Armor);
+    creature->SetHealth(health);
+    SetGeneratedWeaponDamage(creature, actor->DamageMinimum, actor->DamageMaximum);
+    RegisterOwnedCreature(creature->GetGUID(), actor->Level, actor->MaximumHealth, session->InstanceId);
+    actor->PullActive = true;
+    actor->PullScaling = session->Scaling;
+    actor->PullEpoch = ++session->PullSequence;
+    LOG_INFO("module", "DungeonMaster: pull-budget version={} run={} actor={} encounter={} pullEpoch={} gearEpoch={} "
+        "level={} healthGear={} damageGear={} maxHP={} health={} damage={}-{} fingerprint={}",
+        actor->PullScaling.Version, session->RunId, identity.Actor, identity.Encounter, actor->PullEpoch,
+        actor->PullScaling.Epoch, actor->Level, actor->PullScaling.HealthGear, actor->PullScaling.DamageGear,
+        actor->MaximumHealth, creature->GetHealth(), actor->DamageMinimum, actor->DamageMaximum,
+        actor->PullScaling.Fingerprint);
+    {
+        std::lock_guard<std::mutex> ownedGuard(_ownedMutex);
+        auto owned = _ownedCreatures.find({creature->GetInstanceId(), creature->GetGUID()});
+        if (owned != _ownedCreatures.end())
+            owned->second.PullActive = true;
+    }
+    return true;
+}
+
+void DungeonMasterMgr::FinishActorPull(Creature* creature)
+{
+    if (!creature)
+        return;
+
+    std::lock_guard<std::recursive_mutex> guard(_sessionMutex);
+    Session* session = GetSessionByInstance(creature->GetInstanceId());
+    if (!session || !Expedition::SameInstance(session->MapId, session->InstanceId,
+        creature->GetMapId(), creature->GetInstanceId()))
+        return;
+
+    for (auto& actor : session->SpawnedCreatures)
+        if (actor.Guid == creature->GetGUID())
+        {
+            actor.PullActive = false;
+            break;
+        }
+    std::lock_guard<std::mutex> ownedGuard(_ownedMutex);
+    auto owned = _ownedCreatures.find({creature->GetInstanceId(), creature->GetGUID()});
+    if (owned != _ownedCreatures.end())
+        owned->second.PullActive = false;
+}
+
+bool DungeonMasterMgr::RecoverActorHome(Creature* creature)
+{
+    if (!creature || !creature->IsSummon())
+        return false;
+
+    std::lock_guard<std::recursive_mutex> guard(_sessionMutex);
+    Session* session = GetSessionByInstance(creature->GetInstanceId());
+    if (!session || !session->IsActive() || !Expedition::SameInstance(session->MapId, session->InstanceId,
+        creature->GetMapId(), creature->GetInstanceId()))
+        return false;
+
+    ObjectGuid guid = creature->GetGUID();
+    for (auto& actor : session->SpawnedCreatures)
+        if (actor.Guid == guid && Expedition::Owns(actor.Identity, session->RunId,
+            creature->GetMapId(), creature->GetInstanceId()) && !actor.IsDead)
+        {
+            actor.Life = Expedition::ActorLife::Unloaded;
+            actor.PullActive = false;
+            actor.Guid.Clear();
+            ForgetOwnedCreature(guid, session->InstanceId);
+            creature->DespawnOrUnsummon();
+            return true;
+        }
+
+    return false;
+}
+
+bool DungeonMasterMgr::CanEquipDuringPull(Player* player, uint8 slot, Item const* replacement)
+{
+    if (!player)
+        return true;
+
+    std::lock_guard<std::recursive_mutex> guard(_sessionMutex);
+    Session* session = GetSessionByPlayer(player->GetGUID());
+    auto participant = session ? session->GetPlayerData(player->GetGUID()) : nullptr;
+    if (!participant || !Expedition::EquipmentGuardActive(session->Rules.Scaling.PreventCombatUpgrades,
+        session->RunProfile.Scaling.Curve, HasActiveScalingPull(*session), participant->ReturnAllowed,
+        Expedition::SameInstance(session->MapId, session->InstanceId, player->GetMapId(), player->GetInstanceId())))
+        return true;
+
+    if (!participant->PullGear.Valid)
+        return false;
+
+    bool allowed = false;
+    if (session->RunProfile.Scaling.Curve == Expedition::GearCurve::ItemLevel)
+    {
+        auto proposed = Gear::AssessPlayerRawItemLevelWithReplacement(player, slot, replacement);
+        allowed = proposed.Valid
+            && proposed.RawAverageItemLevel <= participant->PullGear.RawAverageItemLevel + .0001f;
+    }
+    else
+    {
+        auto proposed = Gear::AssessPlayerGearWithReplacement(player, slot, replacement,
+            participant->PullGear.CombatRole);
+        allowed = proposed.Valid && Expedition::CombatUpgradeAllowed(proposed.OffensivePower,
+            proposed.DurabilityPower, participant->PullGear.OffensivePower, participant->PullGear.DurabilityPower);
+    }
+
+    if (!allowed)
+        ChatHandler(player->GetSession()).SendSysMessage(
+            "This equipment upgrade exceeds the current Dungeon Master pull budget. Wait until combat ends.");
+
+    return allowed;
+}
+
+uint32 DungeonMasterMgr::LimitSessionDamage(Unit* target, Unit* attacker, uint32 damage,
+    bool percentHealth, bool finalDamage)
+{
+    Player* owner = target ? target->GetCharmerOrOwnerPlayerOrPlayerItself() : nullptr;
+    if (!owner || !damage)
+        return damage;
+
+    std::lock_guard<std::recursive_mutex> guard(_sessionMutex);
+    Session* session = GetSessionByPlayer(owner->GetGUID());
+    if (!session || !IsExpeditionInstance(session->InstanceId)
+        || !Expedition::SameInstance(session->MapId, session->InstanceId, target->GetMapId(), target->GetInstanceId()))
+        return damage;
+
+    Expedition::ActorIdentity identity;
+    if (attacker && GetOwnedIdentity(attacker->GetGUID(), attacker->GetInstanceId(), identity)
+        && Expedition::Owns(identity, session->RunId, attacker->GetMapId(), attacker->GetInstanceId())
+        && identity.Role != Expedition::ActorRole::Environment)
+    {
+        uint32 tier = std::min(2u, uint32(session->RunProfile.Difficulty));
+        float cap = target->IsPlayer() ? session->Rules.Scaling.ActorHitPercent[tier]
+            : std::min(session->Rules.Scaling.PetHitPercent, session->Rules.Scaling.ActorHitPercent[tier]);
+        return Expedition::LimitActorHit(damage, target->GetMaxHealth(), cap, finalDamage);
+    }
+    if (attacker && attacker->GetCharmerOrOwnerPlayerOrPlayerItself())
+        return damage;
+
+    auto const& settings = session->Rules.Scaling;
+    uint32 tier = std::min(2u, uint32(session->RunProfile.Difficulty));
+    float tierFactor = settings.EnvironmentTier[tier];
+    float gearFactor = percentHealth ? 1 : session->Scaling.DamageGear;
+    float floorFactor = session->RoguelikeRunId ? sRoguelikeMgr->GetTierDamageMultiplier(session->RoguelikeRunId) : 1;
+    if (!finalDamage)
+        return uint32(std::clamp<double>(damage * tierFactor * (percentHealth ? 1
+            : GetEnvironmentalDamageScale(owner->GetGUID()) * gearFactor * floorFactor), 0, UINT32_MAX));
+
+    // Final DealDamage hook sees armor, resist and critical outcomes. Only this
+    // boundary consumes the shared hazard window; preliminary hooks never do.
+    gearFactor = session->Scaling.DamageGear;
+    float capFactor = tierFactor * std::clamp(std::pow(gearFactor, settings.EnvironmentGearExponent)
+        * std::pow(floorFactor, settings.EnvironmentFloorExponent), .5f, settings.EnvironmentMaximumMultiplier);
+    auto& window = session->HazardWindows[target->GetGUID()];
+    return Expedition::LimitHazardDamage(damage, target->GetMaxHealth(), GetTimeMS().count(),
+        std::min(.5f, settings.EnvironmentHitPercent * capFactor),
+        std::min(.8f, settings.EnvironmentWindowPercent * capFactor), settings.EnvironmentWindowMs, window);
+}
+
+// Scaling multipliers
+float DungeonMasterMgr::CalculateHealthMultiplier(Session const* session) const
+{
+    if (!session)
+        return 1;
+
+    float result = Expedition::HealthMultiplier(session->RunProfile, session->RunSnapshot);
+    if (session->RoguelikeRunId)
+        result *= sRoguelikeMgr->GetTierHealthMultiplier(session->RoguelikeRunId);
+
+    return result;
+}
+
+float DungeonMasterMgr::CalculateDamageMultiplier(Session const* session) const
+{
+    if (!session)
+        return 1;
+
+    float result = Expedition::DamageMultiplier(session->RunProfile, session->RunSnapshot);
+    if (session->RoguelikeRunId)
+        result *= sRoguelikeMgr->GetTierDamageMultiplier(session->RoguelikeRunId);
+
+    return result;
 }
 
 // Check if creature belongs to an active session
@@ -3610,9 +3982,8 @@ float DungeonMasterMgr::GetEnvironmentalDamageScale(ObjectGuid playerGuid)
         return 1.0f;
 
     float ratio = static_cast<float>(partyLevel) / static_cast<float>(dungeonLevel);
-    float scale = std::pow(ratio, 1.5f);
-    if (scale < 0.05f)
-        scale = 0.05f;
+    float scale = std::pow(ratio, session.Rules.Scaling.EnvironmentLevelExponent);
+    scale = std::max(scale, session.Rules.Scaling.EnvironmentMinimumLevelScale);
 
     return scale;
 }
@@ -3660,6 +4031,12 @@ void DungeonMasterMgr::Update(uint32 diff)
                         else if (session.HasPlayer(group->GetLeaderGUID()))
                             session.LeaderGuid = group->GetLeaderGUID();
                     }
+
+            if (session.IsActive() && !HasActiveScalingPull(session))
+            {
+                std::string scalingError;
+                RefreshScalingContext(session, false, scalingError);
+            }
 
             // ---- Poll creature deaths ----
             if (session.IsActive())

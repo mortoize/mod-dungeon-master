@@ -280,6 +280,13 @@ void JournalRun(Session const& session)
         session.Rules.BossHealthMultiplier, session.Rules.BossDamageMultiplier, session.Rules.Emblems.DailyCap);
     blueprint += Acore::StringFormat(";goldCap={};parentGoldCap={};timeLimit={}",
         session.RunProfile.GoldCap, session.Rules.LegacyRunGoldCap, session.TimeLimit);
+    auto const& scale = session.Scaling;
+    blueprint += Acore::StringFormat(";scalingVersion={};power={:.4f}:{:.4f};readiness={:.2f}:{:.2f};"
+        "gearFactors={:.4f}:{:.4f};combatBudget={:.4f}:{:.4f};powerFingerprint={};epoch={};"
+        "acquisition={};adaptiveLoot={}", scale.Version, scale.OffensivePower, scale.DurabilityPower,
+        scale.AverageReadiness, scale.MinimumReadiness, scale.HealthGear, scale.DamageGear,
+        scale.Health, scale.Damage, scale.Fingerprint, scale.Epoch,
+        session.Rules.Pursuit.AcquisitionRadius, session.RunProfile.AdaptiveLoot);
     for (auto const& actor : session.SpawnedCreatures)
         blueprint += Acore::StringFormat(";actor={}:{}:{}:{}:{:.3f}:{:.3f}:{:.3f}:{}:{}:{:.3f}:{:.3f}",
             actor.Identity.Actor, actor.EncounterId, actor.Entry, uint8(actor.Identity.Role),
@@ -340,6 +347,10 @@ void JournalRunResult(Session const& session)
         session.RunProfile.GearMin, session.RunProfile.GearMax, session.LootLimits.Minimum, session.LootLimits.Maximum,
         session.TotalBosses, session.EncounterRules.MinimumPhases, session.EncounterRules.MaximumPhases,
         session.EncounterRules.MinimumThreshold, session.EncounterRules.MaximumThreshold, session.EncounterRules.MinimumThresholdGap);
+    key += Acore::StringFormat("/scaling={}/powerBucket={}/durabilityBucket={}/curve={}/adaptiveLoot={}",
+        session.Scaling.Version, uint32(session.Scaling.OffensivePower * 10),
+        uint32(session.Scaling.DurabilityPower * 10), uint32(session.Rules.Scaling.Curve),
+        session.RunProfile.AdaptiveLoot);
     key += Acore::StringFormat("/catalog=2/roster={}/boss={}:{}/elite={}:{}/rare={}:{}/aggro={}/"
         "geometry={}:{}:{}:{}/timing={}:{}/hazards={}", session.RunSnapshot.Participants,
         session.Rules.BossHealthMultiplier, session.Rules.BossDamageMultiplier,

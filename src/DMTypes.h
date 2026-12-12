@@ -8,12 +8,14 @@
 
 #include "DMEncounterPolicy.h"
 #include "DMExpeditionPolicy.h"
+#include "DMGearPolicy.h"
 #include "DMMapProfile.h"
 #include "DMRunPolicy.h"
 #include "Define.h"
 #include "ObjectGuid.h"
 #include "Position.h"
 
+#include <map>
 #include <set>
 #include <string>
 #include <vector>
@@ -100,6 +102,9 @@ struct SpawnedCreature
     float DamageMinimum = 1;
     float DamageMaximum = 1;
     uint32 Armor = 0;
+    bool PullActive = false;
+    uint64 PullEpoch = 0;
+    Expedition::ScalingContext PullScaling;
     Expedition::VisualScaleLimit PreparedVisual;
     bool GeometryPrepared = false;
     std::string PreparedDescription;
@@ -139,6 +144,9 @@ struct PlayerSessionData
     uint8       OriginalRaidDifficulty = 0;
     uint64      LastTeleport = 0;
     float       StartingItemLevel = 0.0f;
+    bool GearSourceBacked = false;
+    Gear::Assessment GearHighWater;
+    Gear::Assessment PullGear;
 };
 
 struct Session
@@ -179,6 +187,9 @@ struct Session
     bool ExpeditionRun = false;
     Expedition::Profile RunProfile;
     Expedition::Snapshot RunSnapshot;
+    Expedition::ScalingContext Scaling;
+    uint64 PullSequence = 0;
+    std::map<ObjectGuid, Expedition::HazardWindow> HazardWindows;
     Expedition::LootBand LootLimits;
     uint64 Seed = 0;
     uint64 RunId = 0;
@@ -257,6 +268,8 @@ struct ClassLevelStatEntry
     float  BaseDamage     = 1.0f;
     uint32 BaseArmor      = 0;
     uint32 AttackPower    = 0;
+    std::array<float, 3> ExpansionHealth{};
+    std::array<float, 3> ExpansionDamage{};
 };
 
 struct RewardItem

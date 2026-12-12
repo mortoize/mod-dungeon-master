@@ -4,6 +4,13 @@ AC_ADD_CONFIG_FILE("${CMAKE_CURRENT_LIST_DIR}/conf/mod_dungeon_master.conf.dist"
 
 set_property(
   GLOBAL APPEND PROPERTY ACORE_MODULE_TEST_SOURCES
+  "${CMAKE_CURRENT_LIST_DIR}/src/DMGearPolicy.cpp"
+  "${CMAKE_CURRENT_LIST_DIR}/src/DMScalingPolicy.cpp"
+  "${CMAKE_CURRENT_LIST_DIR}/src/DMPursuitPolicy.cpp"
+  "${CMAKE_CURRENT_LIST_DIR}/tests/DMGearPolicyTest.cpp"
+  "${CMAKE_CURRENT_LIST_DIR}/tests/DMScalingPolicyTest.cpp"
+  "${CMAKE_CURRENT_LIST_DIR}/tests/DMPursuitPolicyTest.cpp"
+  "${CMAKE_CURRENT_LIST_DIR}/tests/DMAdmissionPolicyTest.cpp"
   "${CMAKE_CURRENT_LIST_DIR}/tests/DMBossSpawnQueryTest.cpp"
   "${CMAKE_CURRENT_LIST_DIR}/tests/DMExpeditionPolicyTest.cpp"
   "${CMAKE_CURRENT_LIST_DIR}/src/DMExpeditionPolicy.cpp"

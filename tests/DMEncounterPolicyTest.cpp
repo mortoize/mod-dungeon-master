@@ -1,13 +1,34 @@
 /* mod-dungeon-master — encounter regression tests, AGPL v3 */
 #include "DMEncounterPolicy.h"
 
-#include <gtest/gtest.h>
-
 #include <algorithm>
 #include <array>
+#include <gtest/gtest.h>
+#include <limits>
 #include <set>
 
 using namespace DungeonMaster::Expedition;
+
+TEST(DMEncounterPolicy, MechanicDamageClampsInWideArithmeticBeforeNarrowing)
+{
+    constexpr int32_t maximum = std::numeric_limits<int32_t>::max();
+    EXPECT_EQ(ClampMechanicDamage(49.75, 1.5), 74);
+    EXPECT_EQ(ClampMechanicDamage(.2, .5), 1);
+    EXPECT_EQ(ClampMechanicDamage(maximum, 1), maximum);
+    EXPECT_EQ(ClampMechanicDamage(double(maximum) - 1, 1), maximum - 1);
+    EXPECT_EQ(ClampMechanicDamage(double(maximum) + 1, 1), maximum);
+    EXPECT_EQ(ClampMechanicDamage(std::numeric_limits<float>::max(), 2), maximum);
+    EXPECT_EQ(ClampMechanicDamage(std::numeric_limits<double>::max(), 2), maximum);
+    EXPECT_EQ(ClampMechanicDamage(-1, -1), 1);
+    EXPECT_EQ(ClampMechanicDamage(0, 5), 1);
+    EXPECT_EQ(ClampMechanicDamage(100, 0), 1);
+    for (double invalid : {std::numeric_limits<double>::infinity(),
+        -std::numeric_limits<double>::infinity(), std::numeric_limits<double>::quiet_NaN()})
+    {
+        EXPECT_EQ(ClampMechanicDamage(invalid, 2), 1);
+        EXPECT_EQ(ClampMechanicDamage(100, invalid), 1);
+    }
+}
 
 TEST(DMEncounterPolicy, ThresholdsAndLoadoutsRespectTheConfiguredEnvelope)
 {

@@ -35,6 +35,7 @@ TEST(DMExpeditionPolicyTest, LevelAndEquipmentGatesRequireEveryConfiguredConditi
 {
     auto profile = DefaultProfile(Mode::Party, Tier::Heroic);
     profile.Entry.MinLevel = 80;
+    profile.Entry.GearGate = GearGateMode::AbsoluteItemLevel;
     profile.Entry.MinAverageItemLevel = 213;
     profile.Entry.MinMemberItemLevel = 200;
     EXPECT_EQ(EntryFailure(profile, Summarize({{80, 200}, {80, 226}})), "");
@@ -51,6 +52,7 @@ TEST(DMExpeditionPolicyTest, AverageLevelPolicyAndMaximumSpreadAreIndependent)
 {
     auto profile = DefaultProfile(Mode::Party, Tier::Normal);
     profile.Entry.MinLevel = 20;
+    profile.Entry.MaxLevelSpread = 79;
     auto group = Summarize({{10, 0}, {30, 0}});
     EXPECT_NE(EntryFailure(profile, group), "");
     profile.Entry.UseAverageLevel = true;
@@ -70,8 +72,9 @@ TEST(DMExpeditionPolicyTest, RaidsRequireTheirConfiguredRosterAndNeverBecomeSolo
     EXPECT_EQ(EntryFailure(profile, solo), "Your group does not meet this mode's player count.");
     profile.Entry.MinParticipants = 1;
     profile.GearReference = 0;
+    profile.Scaling.Curve = GearCurve::Off;
     EXPECT_EQ(EntryFailure(profile, solo), "");
-    EXPECT_FLOAT_EQ(HealthMultiplier(profile, solo), 7);
+    EXPECT_FLOAT_EQ(HealthMultiplier(profile, solo), 11);
     EXPECT_NEAR(DamageMultiplier(profile, solo), 3.4f, 0.0001f);
     EXPECT_EQ(HealthMultiplier(profile, Summarize(std::vector<Member>(25, {80, 240}))),
         HealthMultiplier(profile, solo));
@@ -314,7 +317,7 @@ TEST(DMExpeditionPolicyTest, EveryModeDifficultyHasItsOwnDefaultUnlockAndRewardB
 {
     uint16_t minimum[3][3] = {{187, 200, 219}, {200, 219, 239}, {213, 232, 251}};
     uint16_t maximum[3][3] = {{200, 219, 232}, {219, 239, 251}, {232, 251, 264}};
-    uint8_t level[3][3] = {{10, 20, 30}, {80, 80, 80}, {80, 80, 80}};
+    uint8_t level[3][3] = {{10, 15, 20}, {80, 80, 80}, {80, 80, 80}};
     for (uint32_t mode = 0; mode < 3; ++mode)
         for (uint32_t tier = 0; tier < 3; ++tier)
         {

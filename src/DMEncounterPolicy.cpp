@@ -7,11 +7,24 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <limits>
 #include <numeric>
 #include <utility>
 
 namespace DungeonMaster::Expedition
 {
+int32_t ClampMechanicDamage(double baseDamage, double multiplier)
+{
+    if (!std::isfinite(baseDamage) || !std::isfinite(multiplier) || baseDamage <= 0 || multiplier <= 0)
+        return 1;
+
+    double damage = baseDamage * multiplier;
+    if (!std::isfinite(damage))
+        return std::numeric_limits<int32_t>::max();
+
+    return static_cast<int32_t>(std::clamp(damage, 1.0, double(std::numeric_limits<int32_t>::max())));
+}
+
 std::vector<MechanicDefinition> const& EncounterMechanics()
 {
     using P = MechanicPattern;

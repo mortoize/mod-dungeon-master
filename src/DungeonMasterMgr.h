@@ -19,6 +19,8 @@ class Group;
 class Creature;
 class Map;
 class InstanceMap;
+class Item;
+class Unit;
 
 namespace DungeonMaster
 {
@@ -37,7 +39,7 @@ public:
     // Session lifecycle
     Session*  CreateSession(Player* leader, uint32 difficultyId, uint32 themeId, uint32 mapId, bool scaleToParty = true,
         DifficultyTier const* difficultySnapshot = nullptr, Theme const* themeSnapshot = nullptr,
-        Expedition::RunRules const* rulesSnapshot = nullptr);
+        Expedition::RunRules const* rulesSnapshot = nullptr, Expedition::Profile const* profileSnapshot = nullptr);
     Session*  GetSession(uint32 sessionId);
     Session*  GetSessionByInstance(uint32 instanceId);
     Session*  GetSessionByPlayer(ObjectGuid playerGuid);
@@ -95,6 +97,15 @@ public:
     }
     bool   CanCreateNewSession()   const;
 
+    bool RefreshScalingContext(Session& session, bool requireOnline, std::string& error);
+    bool PrepareActorPull(Creature* creature);
+    void FinishActorPull(Creature* creature);
+    bool RecoverActorHome(Creature* creature);
+    bool HasActiveScalingPull(Session const& session) const;
+    bool CanEquipDuringPull(Player* player, uint8 slot, Item const* replacement);
+    uint32 LimitSessionDamage(Unit* target, Unit* attacker, uint32 damage, bool percentHealth,
+        bool finalDamage = false);
+
     // Env damage scaling
     bool  IsSessionCreature(ObjectGuid playerGuid, ObjectGuid creatureGuid);
     bool  IsSessionBoss(ObjectGuid playerGuid, ObjectGuid creatureGuid);
@@ -144,6 +155,7 @@ private:
     uint32 SelectLootItem(uint8 level, uint8 minQuality, uint8 maxQuality, bool equipmentOnly = false,
                           uint32 playerClass = 0, Session const* session = nullptr);
 
+    bool HasFrozenScalingActors(Session const& session, ObjectGuid excluding = ObjectGuid::Empty) const;
     float CalculateHealthMultiplier(const Session* session) const;
     float CalculateDamageMultiplier(const Session* session) const;
     const ClassLevelStatEntry* GetBaseStatsForLevel(uint8 unitClass, uint8 level) const;
@@ -186,6 +198,7 @@ private:
         Expedition::ActorIdentity Identity;
         uint8  Level      = 0;
         uint32 MaxHealth  = 0;
+        bool PullActive = false;
         Expedition::VisualScaleLimit Visual;
     };
     std::map<std::pair<uint32, ObjectGuid>, OwnedCreature> _ownedCreatures;

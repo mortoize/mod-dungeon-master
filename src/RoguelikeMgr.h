@@ -7,6 +7,7 @@
 #define ROGUELIKE_MGR_H
 
 #include "RoguelikeTypes.h"
+
 #include <mutex>
 #include <unordered_map>
 
@@ -41,6 +42,8 @@ public:
     RoguelikeRun* GetRunBySession(uint32 sessionId);
     RoguelikeRun* GetRunByPlayer(ObjectGuid playerGuid);
     uint32        GetRunIdBySession(uint32 sessionId) const;
+
+    Gear::Assessment PreserveGearHighWater(uint32 runId, ObjectGuid player, Gear::Assessment const& current);
 
     // Tier scaling
     float GetTierHealthMultiplier(uint32 runId) const;

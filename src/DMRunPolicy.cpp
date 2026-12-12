@@ -21,6 +21,30 @@ std::vector<std::pair<uint32_t, uint32_t>> BossSourceRoster()
     return {sources.begin(), sources.end()};
 }
 
+ActorBaseStats TargetLevelBaseStats(uint8_t level, std::array<float, 3> const& health,
+    std::array<float, 3> const& damage, float attackPower, uint32_t armor, uint8_t transitionLevels)
+{
+    ActorBaseStats result;
+    if (!level || level > 83 || !transitionLevels || transitionLevels > 10
+        || !std::isfinite(attackPower) || attackPower < 0)
+        return result;
+
+    for (uint8_t expansion = 0; expansion < 3; ++expansion)
+        if (!std::isfinite(health[expansion]) || health[expansion] <= 0
+            || !std::isfinite(damage[expansion]) || damage[expansion] < 0)
+            return result;
+
+    uint8_t expansion = level > 70 ? 2 : level > 60 ? 1 : 0;
+    float mix = expansion ? std::min(1.0f, float(level - (expansion == 1 ? 60 : 70)) / transitionLevels) : 0;
+    uint8_t previous = expansion ? expansion - 1 : 0;
+    result.Available = true;
+    result.Health = health[previous] + (health[expansion] - health[previous]) * mix;
+    result.Damage = damage[previous] + (damage[expansion] - damage[previous]) * mix;
+    result.AttackPower = attackPower;
+    result.Armor = armor;
+    return result;
+}
+
 ActorBudget BuildActorBudget(uint8_t level, ActorBaseStats const& base, float healthFactor,
     float damageFactor, float armorFactor)
 {

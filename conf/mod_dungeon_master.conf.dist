@@ -44,35 +44,22 @@ DungeonMaster.Difficulty.10 = ""
 ###############################################################################
 # SCALING
 #
-# LEVEL BAND  (NEW — fixes mixed-level creature spawns)
-#   Creatures are selected within EffectiveLevel ± LevelBand.
-#   EffectiveLevel = solo player's level, or group average level.
-#   The band is also clamped to the difficulty tier's min/max range.
-#
-#   Example: Level 35 player, LevelBand=3, Journeyman (30-44)
-#            → creatures must be level 32-38.
-#
-#   Increase to 5 for more variety.  Decrease to 1-2 for strict matching.
+# Compatibility keys below are retained for existing configuration/status tools.
+# Formula version 3 selects appearances independently of their original level and
+# uses the shared level/gear/mode budget described in docs/COMBAT_SCALING.md.
+# These four legacy keys no longer change generated combat statistics.
 ###############################################################################
 
-#    DungeonMaster.Scaling.LevelBand
-#        Creature selection window: effective_level ± this value
-#        Default: 3
+#    DungeonMaster.Scaling.LevelBand                 Legacy, no combat effect. Default: 3
 DungeonMaster.Scaling.LevelBand = 3
 
-#    DungeonMaster.Scaling.PerPlayerHealth
-#        HP multiplier added per party member beyond the first
-#        Default: 0.25  (each extra player adds 25% HP)
+#    DungeonMaster.Scaling.PerPlayerHealth           Legacy, no combat effect. Default: 0.25
 DungeonMaster.Scaling.PerPlayerHealth = 0.25
 
-#    DungeonMaster.Scaling.PerPlayerDamage
-#        Damage multiplier added per extra party member
-#        Default: 0.1
+#    DungeonMaster.Scaling.PerPlayerDamage           Legacy, no combat effect. Default: 0.1
 DungeonMaster.Scaling.PerPlayerDamage = 0.1
 
-#    DungeonMaster.Scaling.SoloMultiplier
-#        Overall difficulty reduction for solo players
-#        Default: 0.5  (creatures have 50% of normal stats)
+#    DungeonMaster.Scaling.SoloMultiplier            Legacy, no combat effect. Default: 0.5
 DungeonMaster.Scaling.SoloMultiplier = 0.5
 
 #    DungeonMaster.Scaling.EliteHealthMult
@@ -87,14 +74,13 @@ DungeonMaster.Scaling.EliteDamageMult = 1.5
 
 #    DungeonMaster.Scaling.BossHealthMult
 #        Health multiplier for bosses (on top of party scaling)
-#        Default: 8.0
-DungeonMaster.Scaling.BossHealthMult = 8.0
+#        Default: 24.0
+DungeonMaster.Scaling.BossHealthMult = 24.0
 
 #    DungeonMaster.Scaling.BossDamageMult
-#        Damage multiplier for bosses (applied on top of party scaling only,
-#        NOT stacked with the difficulty tier's DamageMultiplier)
-#        Default: 1.5
-DungeonMaster.Scaling.BossDamageMult = 1.5
+#        Boss role damage multiplier, combined once with mode, gear and difficulty.
+#        Default: 8.0
+DungeonMaster.Scaling.BossDamageMult = 8.0
 
 ###############################################################################
 # VISUAL SCALE AND VARIETY
@@ -150,10 +136,11 @@ DungeonMaster.Dungeon.EliteChance = 20
 #    DungeonMaster.Dungeon.AggroRadius
 #        Detection radius for spawned creatures (in yards).
 #        Controls how far away a mob will detect and aggro players.
-#        Default: 15.0  (reduced from standard WoW ~20-45 range)
-#        Lower values (8-12) make dungeons feel less "swarm-y".
-#        Creatures patrol a 5 yd radius around their spawn points.
-DungeonMaster.Dungeon.AggroRadius = 15.0
+#        Range: 1-60 yards. Invalid values fall back to 30.
+#        Default: 30.0
+#        This starts combat; leaving the radius does not reset a fight.
+#        Targets must be visible, attackable participants or their controlled units.
+DungeonMaster.Dungeon.AggroRadius = 30.0
 
 #    DungeonMaster.Dungeon.RareSpawnChance  (0-100)
 #        Chance for a rare enemy to spawn per dungeon run (rolled once).
@@ -374,15 +361,15 @@ DungeonMaster.Expedition.MaximumMobs = 160
 # Invalid profiles are disabled, not silently opened. Unspecified options use per-profile defaults.
 #
 # Enable: 0/1; default 1.
-# MinLevel, MaxLevel: 1-80; default Party 10/20/30 (Normal/Heroic/Mythic), Raid 80; maximum 80.
+# MinLevel, MaxLevel: 1-80; default Party 10/15/20 (Normal/Heroic/Mythic), Raid 80; maximum 80.
 # UseAverageLevel: 0/1; default 0 (every member must meet MinLevel; MaxLevel always applies to everyone).
 # MinAverageILvl, MinMemberILvl: finite value >=0; default member 0, average see explicit profiles below.
-# MaxLevelSpread: 0-79; default 79.
+# MaxLevelSpread: 0-79; default Normal 10, Heroic/Mythic 5.
 # MinParticipants: 1 through mode capacity; default Party 1, Raid10 10, Raid25 25.
 # HealthMultiplier: 0.1-20; default Normal 1, Heroic 1.55, Mythic 2.1.
 # DamageMultiplier: 0.1-10; default Normal 1, Heroic 1.25, Mythic 1.5.
-# GearReference: finite value >=0; default MinAverageILvl at profile creation; 0 disables gear scaling.
-# GearMinimum: 0.5-1; default 0.9. GearMaximum: 1-2; default 1.15.
+# GearReference: finite value >=0; default 0 selects a level-relative reference; only used by ItemLevel scaling.
+# GearMinimum/GearMaximum are legacy compatibility fields; use Scaling.Health/Damage limits below.
 # LootMinILvl, LootMaxILvl: 1-284 and min <= max; level-80 reward band.
 #   Below 80, expansion-aware level bands override this, and RequiredLevel may not exceed recipient level.
 # BossDrops: 1-8; default Party 2/3/4, Raid10 3/4/5, Raid25 4/5/6 (Normal/Heroic/Mythic).
@@ -394,12 +381,12 @@ DungeonMaster.Expedition.Party.Normal.MinAverageILvl = 0
 DungeonMaster.Expedition.Party.Normal.LootMinILvl = 187
 DungeonMaster.Expedition.Party.Normal.LootMaxILvl = 200
 
-DungeonMaster.Expedition.Party.Heroic.MinLevel = 20
+DungeonMaster.Expedition.Party.Heroic.MinLevel = 15
 DungeonMaster.Expedition.Party.Heroic.MinAverageILvl = 0
 DungeonMaster.Expedition.Party.Heroic.LootMinILvl = 200
 DungeonMaster.Expedition.Party.Heroic.LootMaxILvl = 219
 
-DungeonMaster.Expedition.Party.Mythic.MinLevel = 30
+DungeonMaster.Expedition.Party.Mythic.MinLevel = 20
 DungeonMaster.Expedition.Party.Mythic.MinAverageILvl = 0
 DungeonMaster.Expedition.Party.Mythic.LootMinILvl = 219
 DungeonMaster.Expedition.Party.Mythic.LootMaxILvl = 232
@@ -527,3 +514,255 @@ DungeonMaster.Rewards.Emblems.Raid25.Mythic.Completion = 2
 # Entire roguelike run gold budget in copper, shared by every floor and the terminal bonus.
 # Range: 0..100000000. Snapshot at run admission; reload affects new runs only.
 DungeonMaster.Roguelike.GoldCapCopper = 100000000
+
+
+###############################################################################
+# SHARED LEVEL / EQUIPMENT COMBAT BUDGET (formula version 3)
+###############################################################################
+# Applies to generated Party/Raid actors, legacy/Roguelike runs, adds and hazards.
+# Reload snapshots new runs; active runs retain their settings. Invalid settings
+# disable new challenge admission with an error. No native instance is rescaled.
+# EffectivePower uses useful equipment stats relative to attainable level/role gear.
+# ItemLevel is the explicit legacy/display-metric curve; Off disables gear factors,
+# while level/mode/difficulty still apply. Admission gear gates are independent.
+# Range: EffectivePower, ItemLevel, Off (case-sensitive)
+# Default: EffectivePower
+DungeonMaster.Scaling.GearMode = "EffectivePower"
+
+# Range: 0-4; invalid values disable new challenges.
+# Default: 1.35
+DungeonMaster.Scaling.HealthPowerExponent = 1.35
+
+# Range: 0-4; invalid values disable new challenges.
+# Default: 0.6
+DungeonMaster.Scaling.DamagePowerExponent = 0.6
+
+# Range: 0.1-1; invalid values disable new challenges.
+# Default: 0.75
+DungeonMaster.Scaling.HealthMinimum = 0.75
+
+# Range: 1-20; invalid values disable new challenges.
+# Default: 4
+DungeonMaster.Scaling.HealthMaximum = 4
+
+# Range: 0.1-1; invalid values disable new challenges.
+# Default: 0.9
+DungeonMaster.Scaling.DamageMinimum = 0.9
+
+# Range: 1-10; invalid values disable new challenges.
+# Default: 1.8
+DungeonMaster.Scaling.DamageMaximum = 1.8
+
+# Range: 1-3; invalid values disable new challenges.
+# Default: 1.2
+DungeonMaster.Scaling.ItemLevelHealthGrowth = 1.2
+
+# Range: 1-3; invalid values disable new challenges.
+# Default: 1.08
+DungeonMaster.Scaling.ItemLevelDamageGrowth = 1.08
+
+# Range: 0.1-2; invalid values disable new challenges.
+# Default: 0.85
+DungeonMaster.Scaling.PartyHealthExponent = 0.85
+
+# Range: 0-2; invalid values disable new challenges.
+# Default: 0.3
+DungeonMaster.Scaling.PartyDamageExponent = 0.3
+
+# Range: 0.05-5; invalid values disable new challenges.
+# Default: 0.15
+DungeonMaster.Scaling.SoloHealth = 0.15
+
+# Range: 0.001-5; invalid values disable new challenges.
+# Default: 0.25
+DungeonMaster.Scaling.SoloDamage = 0.25
+
+# Range: 1-10; invalid values disable new challenges.
+# Default: 5
+DungeonMaster.Scaling.ExpansionTransitionLevels = 5
+
+# Range: 1,2,4,8; invalid values disable new challenges.
+# Default: 1
+DungeonMaster.Scaling.CanonicalUnitClass = 1
+
+# Range: 0-3; invalid values disable new challenges.
+# Default: 0
+DungeonMaster.Scaling.BossLevelOffset = 0
+
+# Full mode health/damage factors, before role, gear and difficulty.
+# Party uses actual roster with the configured exponents; raids retain full capacity.
+# Range: Health 0.1-100, Damage 0.1-20; invalid values disable new challenges.
+# Default: Health 2, Damage 1.4
+DungeonMaster.Scaling.Budget.Party.Health = 2
+DungeonMaster.Scaling.Budget.Party.Damage = 1.4
+
+# Range: Health 0.1-100, Damage 0.1-20; invalid values disable new challenges.
+# Default: Health 4.5, Damage 1.9
+DungeonMaster.Scaling.Budget.Raid10.Health = 4.5
+DungeonMaster.Scaling.Budget.Raid10.Damage = 1.9
+
+# Range: Health 0.1-100, Damage 0.1-20; invalid values disable new challenges.
+# Default: Health 11, Damage 3.4
+DungeonMaster.Scaling.Budget.Raid25.Health = 11
+DungeonMaster.Scaling.Budget.Raid25.Damage = 3.4
+
+# Blocks stronger equipment, permanent enchanting and socketing during an active pull,
+# including temporarily exited participants. Disabling permits combat-upgrade exploits.
+# Utility equipment changes that do not exceed the captured power remain allowed.
+# Range: 0-1
+# Default: 1
+DungeonMaster.Scaling.PreventCombatUpgrades = 1
+
+# Hazards use their own level/gear budget and aggregate short-window cap.
+# Percentages below are fractions: 0.03 means 3% of the target maximum health.
+# Range: 0.001-0.5; invalid values disable new challenges.
+# Default: 0.03
+DungeonMaster.Scaling.Environment.HitPercent = 0.03
+
+# Range: HitPercent-0.8; invalid values disable new challenges.
+# Default: 0.12
+DungeonMaster.Scaling.Environment.WindowPercent = 0.12
+
+# Range: 250-10000; invalid values disable new challenges.
+# Default: 1000
+DungeonMaster.Scaling.Environment.WindowMs = 1000
+
+# Range: 0.1-5; invalid values disable new challenges.
+# Default: 1
+DungeonMaster.Scaling.Environment.Normal = 1
+
+# Range: 0.1-5; invalid values disable new challenges.
+# Default: 1.35
+DungeonMaster.Scaling.Environment.Heroic = 1.35
+
+# Range: 0.1-5; invalid values disable new challenges.
+# Default: 1.75
+DungeonMaster.Scaling.Environment.Mythic = 1.75
+
+# Range: 0.01-1; invalid values disable new challenges.
+# Default: 0.35
+DungeonMaster.Scaling.Environment.PetHitPercent = 0.35
+
+# Environment tier multipliers must strictly increase Normal < Heroic < Mythic.
+
+###############################################################################
+# LEVEL-RELATIVE ENTRY AND ADAPTIVE REWARDS
+###############################################################################
+# Per profile: DungeonMaster.Expedition.<mode>.<difficulty>.<option>
+# GearGate: LevelRelative (readiness + optional raw iLvl), ItemLevel (raw iLvl),
+# or Off (no equipment entry checks). Level and roster checks always remain active.
+# Readiness 100 means reference equipment for that member's own level and role.
+# Readiness is NOT item level. Both average and each-member thresholds must pass.
+# Bots use the same rules. References exclude the tier being unlocked.
+# Invalid gates disable the affected profile; equality satisfies every threshold.
+# Range: GearGate LevelRelative/ItemLevel/Off; readiness 0-500
+# Default: LevelRelative; Normal 0/0, Heroic 110/95, Mythic 125/110 (average/member)
+DungeonMaster.Expedition.Party.Normal.GearGate = "LevelRelative"
+DungeonMaster.Expedition.Party.Normal.MinAverageReadiness = 0
+DungeonMaster.Expedition.Party.Normal.MinMemberReadiness = 0
+DungeonMaster.Expedition.Party.Heroic.GearGate = "LevelRelative"
+DungeonMaster.Expedition.Party.Heroic.MinAverageReadiness = 110
+DungeonMaster.Expedition.Party.Heroic.MinMemberReadiness = 95
+DungeonMaster.Expedition.Party.Mythic.GearGate = "LevelRelative"
+DungeonMaster.Expedition.Party.Mythic.MinAverageReadiness = 125
+DungeonMaster.Expedition.Party.Mythic.MinMemberReadiness = 110
+DungeonMaster.Expedition.Raid10.Normal.GearGate = "LevelRelative"
+DungeonMaster.Expedition.Raid10.Normal.MinAverageReadiness = 0
+DungeonMaster.Expedition.Raid10.Normal.MinMemberReadiness = 0
+DungeonMaster.Expedition.Raid10.Heroic.GearGate = "LevelRelative"
+DungeonMaster.Expedition.Raid10.Heroic.MinAverageReadiness = 110
+DungeonMaster.Expedition.Raid10.Heroic.MinMemberReadiness = 95
+DungeonMaster.Expedition.Raid10.Mythic.GearGate = "LevelRelative"
+DungeonMaster.Expedition.Raid10.Mythic.MinAverageReadiness = 125
+DungeonMaster.Expedition.Raid10.Mythic.MinMemberReadiness = 110
+DungeonMaster.Expedition.Raid25.Normal.GearGate = "LevelRelative"
+DungeonMaster.Expedition.Raid25.Normal.MinAverageReadiness = 0
+DungeonMaster.Expedition.Raid25.Normal.MinMemberReadiness = 0
+DungeonMaster.Expedition.Raid25.Heroic.GearGate = "LevelRelative"
+DungeonMaster.Expedition.Raid25.Heroic.MinAverageReadiness = 110
+DungeonMaster.Expedition.Raid25.Heroic.MinMemberReadiness = 95
+DungeonMaster.Expedition.Raid25.Mythic.GearGate = "LevelRelative"
+DungeonMaster.Expedition.Raid25.Mythic.MinAverageReadiness = 125
+DungeonMaster.Expedition.Raid25.Mythic.MinMemberReadiness = 110
+
+# AdaptiveLoot raises the lower reward boundary for better prepared groups while
+# preserving the configured mode/tier ceiling and each recipient's required level.
+# This is captured when the run starts. No matching item still means gold only.
+# Every profile supports the option independently.
+# Range: 0-1
+# Default: 1
+DungeonMaster.Expedition.Party.Normal.AdaptiveLoot = 1
+
+# Additional hazard scaling. Invalid values disable new challenges.
+# Range: GearExponent 0-2; FloorExponent 0-2; MaximumMultiplier 1-10
+# Default: 0.25, 0.20, 2.5
+DungeonMaster.Scaling.Environment.GearExponent = 0.25
+DungeonMaster.Scaling.Environment.FloorExponent = 0.20
+DungeonMaster.Scaling.Environment.MaximumMultiplier = 2.5
+# Range: LevelExponent 0.1-4; MinimumLevelScale 0.001-1
+# Default: 1.5, 0.05
+DungeonMaster.Scaling.Environment.LevelExponent = 1.5
+DungeonMaster.Scaling.Environment.MinimumLevelScale = 0.05
+
+# Raw ItemLevel curve only: level-reference knots. Invalid/decreasing knots disable admission.
+# These do not replace the source-backed EffectivePower equipment references.
+# Range: each 1-1000, non-decreasing
+# Default: 5,14,23,33,43,53,70,115,160,200
+DungeonMaster.Scaling.ItemLevelReference.1 = 5
+DungeonMaster.Scaling.ItemLevelReference.10 = 14
+DungeonMaster.Scaling.ItemLevelReference.20 = 23
+DungeonMaster.Scaling.ItemLevelReference.30 = 33
+DungeonMaster.Scaling.ItemLevelReference.40 = 43
+DungeonMaster.Scaling.ItemLevelReference.50 = 53
+DungeonMaster.Scaling.ItemLevelReference.60 = 70
+DungeonMaster.Scaling.ItemLevelReference.70 = 115
+DungeonMaster.Scaling.ItemLevelReference.75 = 160
+DungeonMaster.Scaling.ItemLevelReference.80 = 200
+# Range: StepMinimum 1-100; StepMaximum StepMinimum-100; StepRatio 0.001-1
+# Default: 3,13,0.15
+DungeonMaster.Scaling.ItemLevelStepMinimum = 3
+DungeonMaster.Scaling.ItemLevelStepMaximum = 13
+DungeonMaster.Scaling.ItemLevelStepRatio = 0.15
+# Range: 0-10; invalid values disable admission.
+# Default: 1
+DungeonMaster.Scaling.BaseArmorMultiplier = 1
+
+# Validated pursuit: only run-owned combat actors; no global creature changes.
+# Invalid values disable new challenges. Radius comes from Dungeon.AggroRadius.
+# Range: ScanIntervalMs 100-10000; RepathIntervalMs 100-1000; NoPathGraceMs 1000-60000
+# Default: 1000,400,10000
+DungeonMaster.Pursuit.ScanIntervalMs = 1000
+DungeonMaster.Pursuit.RepathIntervalMs = 400
+DungeonMaster.Pursuit.NoPathGraceMs = 10000
+# Range: SegmentLength 0.5-10 yd; SampleSpacing 0.1-0.5 yd; ClearanceMargin 0.05-0.5 yd
+# Default: 4,0.4,0.15
+DungeonMaster.Pursuit.SegmentLength = 4
+DungeonMaster.Pursuit.SampleSpacing = 0.4
+DungeonMaster.Pursuit.ClearanceMargin = 0.15
+# Travel shrink changes appearance only, never HP/damage/threat/phase.
+# Range: MinimumTravelScale 0.01-2; MinimumBodyHeight 0.5-5 yd
+# Default: 0.05,0.75
+DungeonMaster.Pursuit.MinimumTravelScale = 0.05
+DungeonMaster.Pursuit.MinimumBodyHeight = 0.75
+
+# Solo low-level damage transitions smoothly to SoloDamage at level80.
+# Range: SoloDamageLowLevel 0.001-SoloDamage; SoloDamageLevelExponent 0.1-4
+# Default: 0.03,2
+DungeonMaster.Scaling.SoloDamageLowLevel = 0.03
+DungeonMaster.Scaling.SoloDamageLevelExponent = 2
+# Idempotent per-event maximum incoming damage from owned actors (after the native
+# damage pipeline); no shared actor window, so ordinary repeated hooks do not double-charge.
+# Difficulty order must increase. This is separate from the environment time-window cap.
+# Range: 0.01-1; invalid values disable admission.
+# Default: 0.20,0.30,0.40
+DungeonMaster.Scaling.ActorHitPercent.Normal = 0.20
+DungeonMaster.Scaling.ActorHitPercent.Heroic = 0.30
+DungeonMaster.Scaling.ActorHitPercent.Mythic = 0.40
+
+# Non-solo boss role budget at low levels: minimum + (1-minimum)*(level/80)^exponent.
+# Solo already has its own gentler curve and does not receive this factor twice.
+# Range: Health/DamageMinimum 0.01-1; LevelExponent 0.1-4; invalid settings disable admission.
+# Default: 0.25,0.25,1.2
+DungeonMaster.Scaling.GroupBossHealthMinimum = 0.25
+DungeonMaster.Scaling.GroupBossDamageMinimum = 0.25
+DungeonMaster.Scaling.GroupBossLevelExponent = 1.2

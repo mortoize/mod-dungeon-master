@@ -52,12 +52,16 @@ Profile DefaultProfile(Mode mode, Tier tier)
         profile.Enabled = false;
         return profile;
     }
-    profile.Entry.MinLevel = mode == Mode::Party ? uint8_t(10 + t * 10) : 80;
+    static constexpr uint8_t partyMinimum[] = {10, 15, 20};
+    profile.Entry.MinLevel = mode == Mode::Party ? partyMinimum[t] : 80;
+    profile.Entry.MaxLevelSpread = tier == Tier::Normal ? 10 : 5;
+    profile.Entry.MinAverageReadiness = tier == Tier::Heroic ? 110 : tier == Tier::Mythic ? 125 : 0;
+    profile.Entry.MinMemberReadiness = tier == Tier::Heroic ? 95 : tier == Tier::Mythic ? 110 : 0;
     profile.Entry.MinParticipants = mode == Mode::Party ? 1 : Capacity(mode);
     profile.Entry.MinAverageItemLevel = mode == Mode::Party ? 0.0f : float(187 + m * 13 + t * 13);
     profile.HealthMultiplier = 1.0f + t * 0.55f;
     profile.DamageMultiplier = 1.0f + t * 0.25f;
-    profile.GearReference = profile.Entry.MinAverageItemLevel;
+    profile.GearReference = 0; // Admission thresholds never choose the combat reference.
     static constexpr uint16_t minimum[3][3] = {{187, 200, 219}, {200, 219, 239}, {213, 232, 251}};
     static constexpr uint16_t maximum[3][3] = {{200, 219, 232}, {219, 239, 251}, {232, 251, 264}};
     profile.LootMin = minimum[m][t];
@@ -93,7 +97,10 @@ Snapshot Summarize(std::vector<Member> const& members)
 
 bool ValidateProfile(Profile const& p)
 {
-    return Capacity(p.RunMode) && static_cast<uint32_t>(p.Difficulty) <= 2
+    if (!ValidateScalingSettings(p.Scaling))
+        return false;
+
+    return ValidateGearGate(p.Entry) && Capacity(p.RunMode) && static_cast<uint32_t>(p.Difficulty) <= 2
         && p.Entry.MinLevel >= 1 && p.Entry.MaxLevel <= 80 && p.Entry.MinLevel <= p.Entry.MaxLevel
         && p.Entry.MinParticipants >= 1 && p.Entry.MinParticipants <= Capacity(p.RunMode)
         && p.Entry.MaxLevelSpread <= 79
@@ -108,9 +115,45 @@ bool ValidateProfile(Profile const& p)
         && p.BossDrops >= 1 && p.BossDrops <= 8 && p.GoldCap <= 100000000;
 }
 
+bool EquipmentGuardActive(bool enabled, GearCurve curve, bool activePull, bool returnAllowed, bool insideRun)
+{
+    return enabled && activePull && curve != GearCurve::Off && (returnAllowed || insideRun);
+}
+
+bool ValidateDifficultyOrder(std::array<Profile, 3> const& profiles)
+{
+    Profile const* previous = nullptr;
+    for (uint8_t i = 0; i < profiles.size(); ++i)
+    {
+        auto const& current = profiles[i];
+        if (!current.Enabled)
+            continue;
+
+        if (!ValidateProfile(current) || uint8_t(current.Difficulty) != i)
+            return false;
+
+        if (previous && (current.HealthMultiplier <= previous->HealthMultiplier
+            || current.DamageMultiplier <= previous->DamageMultiplier
+            || current.RunMode != previous->RunMode
+            || (current.Scaling.Curve == GearCurve::ItemLevel && current.GearReference != previous->GearReference)))
+            return false;
+
+        previous = &current;
+    }
+    return true;
+}
+
+bool ValidateGearGate(EntryRule const& rule)
+{
+    return uint8_t(rule.GearGate) <= uint8_t(GearGateMode::LevelRelative)
+        && std::isfinite(rule.MinAverageReadiness) && rule.MinAverageReadiness >= 0
+        && rule.MinAverageReadiness <= 500 && std::isfinite(rule.MinMemberReadiness)
+        && rule.MinMemberReadiness >= 0 && rule.MinMemberReadiness <= 500;
+}
+
 std::string EntryFailure(Profile const& p, Snapshot const& s)
 {
-    if (!p.Enabled || !ValidateProfile(p))
+    if (!p.Enabled || !ValidateProfile(p) || !ValidateGearGate(p.Entry))
         return "This expedition profile is unavailable.";
 
     if (!s.Participants)
@@ -126,12 +169,26 @@ std::string EntryFailure(Profile const& p, Snapshot const& s)
     if (s.MaximumLevel - s.MinimumLevel > p.Entry.MaxLevelSpread)
         return "The level difference between group members is too large.";
 
-    if (s.AverageItemLevel < p.Entry.MinAverageItemLevel)
-        return "Your group's average equipped item level is too low.";
+    if (p.Entry.GearGate != GearGateMode::Off)
+    {
+        if (s.AverageItemLevel < p.Entry.MinAverageItemLevel)
+            return "Your group's average equipped item level is too low.";
 
-    if (s.MinimumItemLevel < p.Entry.MinMemberItemLevel)
-        return "A group member's equipped item level is too low.";
+        if (s.MinimumItemLevel < p.Entry.MinMemberItemLevel)
+            return "A group member's equipped item level is too low.";
+    }
+    if (p.Entry.GearGate == GearGateMode::LevelRelative
+        && (p.Entry.MinAverageReadiness > 0 || p.Entry.MinMemberReadiness > 0))
+    {
+        if (!s.GearValid || !std::isfinite(s.AverageReadiness) || !std::isfinite(s.MinimumReadiness))
+            return "Your group's level-relative equipment could not be assessed.";
 
+        if (s.AverageReadiness < p.Entry.MinAverageReadiness)
+            return "Your group's average level-relative gear readiness is too low.";
+
+        if (s.MinimumReadiness < p.Entry.MinMemberReadiness)
+            return "A group member's level-relative gear readiness is too low.";
+    }
     return {};
 }
 
@@ -143,18 +200,38 @@ float GearMultiplier(Profile const& p, Snapshot const& s)
     return std::clamp(s.AverageItemLevel / p.GearReference, p.GearMin, p.GearMax);
 }
 
-float HealthMultiplier(Profile const& p, Snapshot const& s)
+float HealthMultiplier(Profile const& profile, Snapshot const& snapshot)
 {
-    uint32_t players = p.RunMode == Mode::Party ? std::max(1u, s.Participants) : Capacity(p.RunMode);
-    float budget = players == 1 ? 0.5f : 1 + (players - 1) * 0.25f;
-    return p.HealthMultiplier * budget * GearMultiplier(p, s);
+    uint32_t mode = uint32_t(profile.RunMode);
+    if (mode > 2 || !snapshot.Participants)
+        return 0;
+
+    float players = profile.Scaling.ModeHealth[mode];
+    if (profile.RunMode == Mode::Party)
+        players = snapshot.Participants == 1 ? profile.Scaling.SoloHealth
+            : players * std::pow(std::min(snapshot.Participants, 5u) / 5.0f, profile.Scaling.PartyHealthExponent);
+
+    return profile.HealthMultiplier * players * HealthGearMultiplier(profile, snapshot);
 }
 
-float DamageMultiplier(Profile const& p, Snapshot const& s)
+float DamageMultiplier(Profile const& profile, Snapshot const& snapshot)
 {
-    uint32_t players = p.RunMode == Mode::Party ? std::max(1u, s.Participants) : Capacity(p.RunMode);
-    float budget = players == 1 ? 0.5f : 1 + (players - 1) * 0.10f;
-    return p.DamageMultiplier * budget * GearMultiplier(p, s);
+    uint32_t mode = uint32_t(profile.RunMode);
+    if (mode > 2 || !snapshot.Participants)
+        return 0;
+
+    float players = profile.Scaling.ModeDamage[mode];
+    if (profile.RunMode == Mode::Party)
+    {
+        float levelRatio = std::clamp(snapshot.AverageLevel / 80.0f, 0.0f, 1.0f);
+        float solo = profile.Scaling.SoloDamageLowLevel
+            + (profile.Scaling.SoloDamage - profile.Scaling.SoloDamageLowLevel)
+                * std::pow(levelRatio, profile.Scaling.SoloDamageLevelExponent);
+        players = snapshot.Participants == 1 ? solo
+            : players * std::pow(std::min(snapshot.Participants, 5u) / 5.0f, profile.Scaling.PartyDamageExponent);
+    }
+
+    return profile.DamageMultiplier * players * DamageGearMultiplier(profile, snapshot);
 }
 
 LootBand ResolveLootBand(Profile const& p, uint8_t level)
@@ -170,6 +247,17 @@ LootBand ResolveLootBand(Profile const& p, uint8_t level)
     uint16_t bonus = uint16_t((uint8_t(p.RunMode) + uint8_t(p.Difficulty)) * 3);
     maximum = std::min<uint16_t>(199, maximum + bonus);
     return {uint16_t(maximum > 25 ? maximum - 25 : 1), maximum};
+}
+
+LootBand ResolveAdaptiveLootBand(Profile const& profile, uint8_t level, float readiness)
+{
+    auto band = ResolveLootBand(profile, level);
+    if (!profile.AdaptiveLoot || !band.Minimum || !std::isfinite(readiness) || readiness < 0)
+        return band;
+
+    float fraction = std::clamp((readiness - 80) / 80, 0.0f, 1.0f);
+    band.Minimum += uint16_t(std::floor((band.Maximum - band.Minimum) * fraction));
+    return band;
 }
 
 bool AllowsItem(LootBand band, uint8_t playerLevel, uint32_t requiredLevel, uint32_t itemLevel)

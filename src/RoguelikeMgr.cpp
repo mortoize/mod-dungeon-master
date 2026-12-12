@@ -6,14 +6,14 @@
 #include "RoguelikeMgr.h"
 #include "Chat.h"
 #include "Creature.h"
+#include "DBCStores.h"
 #include "DMConfig.h"
 #include "DMExpeditionRuntime.h"
-#include "DBCStores.h"
-#include "InstanceSaveMgr.h"
 #include "DatabaseEnv.h"
 #include "DungeonMasterMgr.h"
 #include "GameTime.h"
 #include "Group.h"
+#include "InstanceSaveMgr.h"
 #include "Log.h"
 #include "ObjectAccessor.h"
 #include "Player.h"
@@ -143,10 +143,13 @@ bool RoguelikeMgr::StartRun(Player* leader, uint32 difficultyId, uint32 themeId,
     if (!leader)
         return false;
 
+    Group* sourceGroup = leader->GetGroup();
+    Expedition::Mode runMode = Expedition::ModeForGroup(sourceGroup && sourceGroup->isRaidGroup(),
+        sourceGroup ? uint8(sourceGroup->GetRaidDifficulty()) : 0);
     std::string admission;
     auto members = CollectExpeditionMembers(leader, admission);
     if (admission.empty())
-        admission = ExpeditionGroupFailure(leader, Expedition::Mode::Party);
+        admission = ExpeditionGroupFailure(leader, runMode);
 
     if (admission.empty())
         admission = Expedition::AdmissionFailure(GetExpeditionSettings().Rules.AdmissionMinimum,
@@ -244,19 +247,40 @@ bool RoguelikeMgr::StartRun(Player* leader, uint32 difficultyId, uint32 themeId,
 
     run.DifficultySnapshot = *selectedDifficulty;
     run.RulesSnapshot = GetExpeditionSettings().Rules;
-    run.RulesSnapshot.Emblems = GetExpeditionSettings().Emblems[0][0];
+    run.RulesSnapshot.Emblems = GetExpeditionSettings().Emblems[uint32(runMode)][0];
+    run.ProfileSnapshot = GetExpeditionProfile(runMode, Expedition::Tier::Normal);
+    run.ProfileSnapshot.Scaling = run.RulesSnapshot.Scaling;
+    run.ProfileSnapshot.HealthMultiplier = selectedDifficulty->HealthMultiplier;
+    run.ProfileSnapshot.DamageMultiplier = selectedDifficulty->DamageMultiplier;
     run.EncounterSnapshot = GetExpeditionSettings().EncounterRules;
     run.GeometrySnapshot = GetExpeditionSettings().GeometryRules;
     run.ThemeCatalog = sDMConfig->GetThemes();
     run.AffixStartTier = sDMConfig->GetRoguelikeAffixStartTier();
     run.SecondAffixTier = sDMConfig->GetRoguelikeSecondAffixTier();
     run.ThirdAffixTier = sDMConfig->GetRoguelikeThirdAffixTier();
-    for (auto dungeon : sDMConfig->GetDungeonsForLevel(selectedDifficulty->MinLevel, selectedDifficulty->MaxLevel))
-        if (auto profile = Expedition::FindMapProfile(dungeon->MapId); profile
+    std::vector<uint32> destinations;
+    if (runMode == Expedition::Mode::Party)
+    {
+        for (auto dungeon : sDMConfig->GetDungeonsForLevel(selectedDifficulty->MinLevel, selectedDifficulty->MaxLevel))
+            destinations.push_back(dungeon->MapId);
+    }
+    else
+        for (auto const& profile : Expedition::MapProfiles())
+            destinations.push_back(profile.MapId);
+
+    for (uint32 mapId : destinations)
+    {
+        auto profile = Expedition::FindMapProfile(mapId);
+        auto entry = sMapStore.LookupEntry(mapId);
+        Difficulty native = runMode == Expedition::Mode::Raid25 ? RAID_DIFFICULTY_25MAN_NORMAL : REGULAR_DIFFICULTY;
+        auto mapDifficulty = GetDownscaledMapDifficultyData(mapId, native);
+        if (profile && entry && mapDifficulty && sDMConfig->IsDungeonAllowed(mapId)
+            && Expedition::MapSupportsMode(runMode, entry->IsRaid(), mapDifficulty->maxPlayers)
             && profile->Status == Expedition::MapSupport::Adapted
-            && !GetExpeditionSettings().DisabledMaps.count(dungeon->MapId)
+            && !GetExpeditionSettings().DisabledMaps.count(mapId)
             && Expedition::ChooseMapLayout(*profile, run.RunId))
-            run.MapCatalog.push_back(dungeon->MapId);
+            run.MapCatalog.push_back(mapId);
+    }
 
     // Store original positions for ALL party members
     RoguelikePlayerData ld;
@@ -316,7 +340,7 @@ bool RoguelikeMgr::StartRun(Player* leader, uint32 difficultyId, uint32 themeId,
         return false;
 
     Session* session = sDungeonMasterMgr->CreateSession(leader, run.BaseDifficultyId, selectedTheme->Id,
-        mapId, run.ScaleToParty, &run.DifficultySnapshot, &*selectedTheme, &run.RulesSnapshot);
+        mapId, run.ScaleToParty, &run.DifficultySnapshot, &*selectedTheme, &run.RulesSnapshot, &run.ProfileSnapshot);
     if (!session)
     {
         ChatHandler(leader->GetSession()).SendSysMessage(
@@ -336,6 +360,9 @@ bool RoguelikeMgr::StartRun(Player* leader, uint32 difficultyId, uint32 themeId,
     session->RunProfile.GoldCap = std::min(session->RunProfile.GoldCap, run.GoldRemaining);
     run.GoldRemaining -= session->RunProfile.GoldCap;
     run.CurrentSessionId    = session->SessionId;
+
+    for (auto const& participant : session->Players)
+        run.GearHighWater[participant.PlayerGuid] = participant.GearHighWater;
 
     // Start the dungeon
     if (!sDungeonMasterMgr->StartDungeon(session))
@@ -804,6 +831,18 @@ uint32 RoguelikeMgr::GetActiveRunCount() const
 
 // Scaling (called from PopulateDungeon)
 
+Gear::Assessment RoguelikeMgr::PreserveGearHighWater(uint32 runId, ObjectGuid player, Gear::Assessment const& current)
+{
+    std::lock_guard<std::mutex> guard(_runMutex);
+    auto found = _activeRuns.find(runId);
+    if (found == _activeRuns.end())
+        return current;
+
+    auto& previous = found->second.GearHighWater[player];
+    previous = Expedition::MergeGearHighWater(previous, current);
+    return previous;
+}
+
 float RoguelikeMgr::GetTierHealthMultiplier(uint32 runId) const
 {
     std::lock_guard<std::mutex> guard(_runMutex);
@@ -1029,8 +1068,12 @@ uint32 RoguelikeMgr::SelectRandomDungeon(RoguelikeRun const& run) const
         candidates.push_back(&dungeon);
     std::erase_if(candidates, [&](DungeonInfo const* dungeon)
     {
-        Difficulty native = REGULAR_DIFFICULTY;
-        if (!GetDownscaledMapDifficultyData(dungeon->MapId, native))
+        auto entry = sMapStore.LookupEntry(dungeon->MapId);
+        Difficulty native = run.ProfileSnapshot.RunMode == Expedition::Mode::Raid25
+            ? RAID_DIFFICULTY_25MAN_NORMAL : REGULAR_DIFFICULTY;
+        auto mapDifficulty = GetDownscaledMapDifficultyData(dungeon->MapId, native);
+        if (!entry || !mapDifficulty || !Expedition::MapSupportsMode(run.ProfileSnapshot.RunMode,
+            entry->IsRaid(), mapDifficulty->maxPlayers))
             return true;
 
         for (auto const& participant : run.Players)
@@ -1077,6 +1120,9 @@ bool RoguelikeMgr::TransitionToNextDungeon(RoguelikeRun& run)
         return false;
     }
 
+    if (!ExpeditionGroupFailure(leader, run.ProfileSnapshot.RunMode).empty())
+        return false;
+
     if (Group* group = leader->GetGroup())
     {
         if (!run.HasPlayer(group->GetLeaderGUID()))
@@ -1115,7 +1161,7 @@ bool RoguelikeMgr::TransitionToNextDungeon(RoguelikeRun& run)
         return false;
 
     Session* session = sDungeonMasterMgr->CreateSession(leader, run.BaseDifficultyId, themeId,
-        mapId, run.ScaleToParty, &run.DifficultySnapshot, &*theme, &run.RulesSnapshot);
+        mapId, run.ScaleToParty, &run.DifficultySnapshot, &*theme, &run.RulesSnapshot, &run.ProfileSnapshot);
     if (!session)
     {
         LOG_ERROR("module", "RoguelikeMgr: Failed to create session for run {} tier {}",
@@ -1124,6 +1170,10 @@ bool RoguelikeMgr::TransitionToNextDungeon(RoguelikeRun& run)
     }
 
     session->RunProfile = run.ProfileSnapshot;
+    for (auto& participant : session->Players)
+        if (auto previous = run.GearHighWater.find(participant.PlayerGuid); previous != run.GearHighWater.end())
+            participant.GearHighWater = Expedition::MergeGearHighWater(previous->second, participant.GearHighWater);
+
     session->MechanicCatalog = run.MechanicCatalog;
     session->EncounterRules = run.EncounterSnapshot;
     session->GeometryRules = run.GeometrySnapshot;
@@ -1131,6 +1181,14 @@ bool RoguelikeMgr::TransitionToNextDungeon(RoguelikeRun& run)
     session->RoguelikeRunId = run.RunId;
     session->ParentRunId = run.RewardRunId;
     session->FloorEpoch = run.CurrentTier;
+    std::string scalingError;
+    if (!sDungeonMasterMgr->RefreshScalingContext(*session, true, scalingError))
+    {
+        sDungeonMasterMgr->CleanupRoguelikeSession(session->SessionId, false);
+        return false;
+    }
+    session->LootLimits = Expedition::ResolveAdaptiveLootBand(session->RunProfile,
+        session->EffectiveLevel, session->RunSnapshot.AverageReadiness);
     session->RunProfile.GoldCap = std::min(session->RunProfile.GoldCap, run.GoldRemaining);
     run.GoldRemaining -= session->RunProfile.GoldCap;
     run.CurrentSessionId = session->SessionId;

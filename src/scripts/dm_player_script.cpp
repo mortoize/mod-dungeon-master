@@ -9,10 +9,14 @@
 #include "DMExpeditionRuntime.h"
 #include "DungeonMasterMgr.h"
 #include "Group.h"
+#include "Item.h"
 #include "LootMgr.h"
 #include "ObjectAccessor.h"
 #include "Player.h"
+#include "ScriptDefines/AllSpellScript.h"
 #include "ScriptMgr.h"
+#include "Spell.h"
+#include "SpellInfo.h"
 
 #include <algorithm>
 
@@ -22,6 +26,33 @@ class dm_player_script : public PlayerScript
 {
 public:
     dm_player_script() : PlayerScript("dm_player_script") {}
+
+    bool OnPlayerCanEquipItem(Player* player, uint8 slot, uint16&, Item* item, bool swap, bool) override
+    {
+        if (!player || !item || !item->GetTemplate())
+            return true;
+
+        uint8 destination = player->FindEquipSlot(item->GetTemplate(), slot, swap);
+        if (destination >= EQUIPMENT_SLOT_END)
+            return true;
+
+        return sDungeonMasterMgr->CanEquipDuringPull(player, destination, item);
+    }
+
+    bool OnPlayerCanSocketGems(Player* player, Item const*) override
+    {
+        Session* session = player ? sDungeonMasterMgr->GetSessionByPlayer(player->GetGUID()) : nullptr;
+        auto participant = session ? session->GetPlayerData(player->GetGUID()) : nullptr;
+        if (!participant || !Expedition::EquipmentGuardActive(session->Rules.Scaling.PreventCombatUpgrades,
+            session->RunProfile.Scaling.Curve, sDungeonMasterMgr->HasActiveScalingPull(*session),
+            participant->ReturnAllowed, Expedition::SameInstance(session->MapId, session->InstanceId,
+                player->GetMapId(), player->GetInstanceId())))
+            return true;
+
+        ChatHandler(player->GetSession()).SendSysMessage(
+            "Finish the active Dungeon Master fight before socketing gems.");
+        return false;
+    }
 
     void OnPlayerLogin(Player* player) override
     {
@@ -101,7 +132,39 @@ public:
     }
 };
 
+class dm_permanent_enchantment_guard : public AllSpellScript
+{
+public:
+    dm_permanent_enchantment_guard()
+        : AllSpellScript("dm_permanent_enchantment_guard", {ALLSPELLHOOK_ON_SPELL_CHECK_CAST}) { }
+
+    void OnSpellCheckCast(Spell* spell, bool, SpellCastResult& result) override
+    {
+        if (!spell || result != SPELL_CAST_OK || !DungeonMasterMgr::HasOwnedCreatures())
+            return;
+
+        bool permanent = false;
+        for (auto const& effect : spell->GetSpellInfo()->GetEffects())
+            permanent = permanent || effect.Effect == SPELL_EFFECT_ENCHANT_ITEM
+                || effect.Effect == SPELL_EFFECT_ENCHANT_ITEM_PRISMATIC;
+
+        if (!permanent)
+            return;
+
+        Item* item = spell->m_targets.GetItemTarget();
+        Player* owner = item ? item->GetOwner() : nullptr;
+        Session* session = owner ? sDungeonMasterMgr->GetSessionByPlayer(owner->GetGUID()) : nullptr;
+        auto participant = session ? session->GetPlayerData(owner->GetGUID()) : nullptr;
+        if (participant && Expedition::EquipmentGuardActive(session->Rules.Scaling.PreventCombatUpgrades,
+            session->RunProfile.Scaling.Curve, sDungeonMasterMgr->HasActiveScalingPull(*session),
+            participant->ReturnAllowed, Expedition::SameInstance(session->MapId, session->InstanceId,
+                owner->GetMapId(), owner->GetInstanceId())))
+            result = SPELL_FAILED_TARGET_IN_COMBAT;
+    }
+};
+
 void AddSC_dm_player_script()
 {
     new dm_player_script();
+    new dm_permanent_enchantment_guard();
 }

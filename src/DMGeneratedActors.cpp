@@ -7,6 +7,7 @@
 #include "DMEnvironmentDirector.h"
 #include "DMExpeditionRuntime.h"
 #include "DMPitEnvironment.h"
+#include "DMPursuitRuntime.h"
 #include "DungeonMasterMgr.h"
 #include "GameObject.h"
 #include "GameObjectAI.h"
@@ -742,6 +743,7 @@ Creature* NormalizeGeneratedCombatActor(Creature* creature)
     creature->SetUseAssignedLevelForTarget(true);
     creature->SetCanFly(false);
     creature->SetDisableGravity(false);
+    creature->SetCombatMovement(false);
     creature->SetFaction(14);
     creature->SetReactState(REACT_AGGRESSIVE);
     creature->ReplaceAllNpcFlags(UNIT_NPC_FLAG_NONE);
@@ -929,6 +931,52 @@ bool FitGeneratedCreature(Creature* creature, bool boss, float minimumMovementRa
     creature->SetObjectScale(fit.Scale);
     creature->SetFloatValue(UNIT_FIELD_BOUNDINGRADIUS, nativeWidth * fit.Scale * .5f);
     creature->SetFloatValue(UNIT_FIELD_COMBATREACH, fit.CombatReach);
+    return true;
+}
+
+bool GetGeneratedPursuitBody(Creature* creature, PursuitBody& body)
+{
+    Expedition::VisualScaleLimit visual;
+    if (!creature || !sDungeonMasterMgr->GetOwnedVisual(creature->GetGUID(), creature->GetInstanceId(), visual)
+        || visual.DisplayId != creature->GetDisplayId())
+        return false;
+
+    auto display = sCreatureDisplayInfoStore.LookupEntry(creature->GetDisplayId());
+    auto model = display ? sCreatureModelDataStore.LookupEntry(display->ModelId) : nullptr;
+    if (!model)
+        return false;
+
+    Expedition::ModelExtent bounds;
+    if (auto found = VisualBounds.find(display->ModelId); found != VisualBounds.end())
+        bounds = {found->second[0], found->second[1]};
+
+    auto extent = Expedition::ModelExtentFromMetadata(model->CollisionHeight, model->CollisionWidth,
+        model->Scale * display->scale, bounds);
+    body = {extent.Height * creature->GetObjectScale(), extent.Width * creature->GetObjectScale() * .5f,
+        creature->GetObjectScale()};
+    return std::isfinite(body.Height) && body.Height > 0 && std::isfinite(body.HalfWidth)
+        && body.HalfWidth > 0 && std::isfinite(body.Scale) && body.Scale > 0;
+}
+
+bool LimitGeneratedTravelScale(Creature* creature, float scale)
+{
+    Expedition::VisualScaleLimit visual;
+    if (!creature || !std::isfinite(scale) || scale < .01f || scale > creature->GetObjectScale() + .00001f
+        || !sDungeonMasterMgr->GetOwnedVisual(creature->GetGUID(), creature->GetInstanceId(), visual)
+        || visual.DisplayId != creature->GetDisplayId() || visual.MaximumScale <= 0)
+        return false;
+
+    scale = std::min(scale, visual.MaximumScale);
+    float factor = scale / visual.MaximumScale;
+    visual.MaximumBoundingRadius *= factor;
+    visual.MaximumReach = std::max(1.0f, visual.MaximumReach * factor);
+    visual.MaximumScale = scale;
+    sDungeonMasterMgr->SetOwnedVisual(creature->GetGUID(), creature->GetInstanceId(), visual);
+    creature->SetObjectScale(scale);
+    if (visual.MaximumBoundingRadius > 0)
+        creature->SetFloatValue(UNIT_FIELD_BOUNDINGRADIUS, visual.MaximumBoundingRadius);
+
+    creature->SetFloatValue(UNIT_FIELD_COMBATREACH, visual.MaximumReach);
     return true;
 }
 

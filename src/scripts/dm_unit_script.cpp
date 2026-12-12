@@ -1,9 +1,7 @@
 /*
  * mod-dungeon-master — dm_unit_script.cpp
- * Scales ALL incoming damage for session players:
- *   - Session boss spells/melee: scaled by level ratio (template level → session level)
- *   - Session trash: already scaled by custom AI melee, passed through
- *   - Environmental (non-session): capped at 3% max HP
+ * Applies the shared generated-actor budget and bounded environment damage.
+ * Participant pets use their enrolled owner's run and retain native pet scaling.
  */
 
 #include "Creature.h"
@@ -14,11 +12,10 @@
 #include "KillRewardPolicy.h"
 #include "Player.h"
 #include "ScriptMgr.h"
+#include "SpellAuraDefines.h"
 #include "SpellInfo.h"
 
 using namespace DungeonMaster;
-
-static constexpr float ENV_DAMAGE_MAX_PCT = 0.03f;
 
 class dm_unit_script : public UnitScript
 {
@@ -65,22 +62,30 @@ public:
     }
 
     void ModifyPeriodicDamageAurasTick(Unit* target, Unit* attacker, uint32& damage,
-        SpellInfo const* /*spellInfo*/) override
+        SpellInfo const* spellInfo) override
     {
-        ScaleDamage(target, attacker, damage);
+        // This core callback is shared with periodic heals. Healing must retain
+        // its native owner/pet/proc budget and must not consume hazard allowance.
+        if (!spellInfo || !spellInfo->IsPositive())
+            ScaleDamage(target, attacker, damage, spellInfo);
     }
 
-    void ModifySpellDamageTaken(Unit* target, Unit* attacker, int32& damage, SpellInfo const* /*spellInfo*/) override
+    void ModifySpellDamageTaken(Unit* target, Unit* attacker, int32& damage, SpellInfo const* spellInfo) override
     {
         if (damage <= 0) return;
         uint32 udmg = static_cast<uint32>(damage);
-        ScaleDamage(target, attacker, udmg);
+        ScaleDamage(target, attacker, udmg, spellInfo);
         damage = static_cast<int32>(udmg);
     }
 
     void ModifyMeleeDamage(Unit* target, Unit* attacker, uint32& damage) override
     {
         ScaleDamage(target, attacker, damage);
+    }
+
+    void OnDamage(Unit* attacker, Unit* victim, uint32& damage) override
+    {
+        damage = sDungeonMasterMgr->LimitSessionDamage(victim, attacker, damage, false, true);
     }
 
     void OnUnitDeath(Unit* unit, Unit* killer) override
@@ -105,56 +110,20 @@ public:
     }
 
 private:
-    void ScaleDamage(Unit* target, Unit* attacker, uint32& damage)
+    void ScaleDamage(Unit* target, Unit* attacker, uint32& damage, SpellInfo const* spellInfo = nullptr)
     {
-        if (damage == 0)
+        if (!damage || !target)
             return;
 
-        Player* player = target ? target->ToPlayer() : nullptr;
-        if (!player)
-            return;
+        bool percentHealth = false;
+        if (spellInfo)
+            for (auto const& effect : spellInfo->GetEffects())
+                if (effect.ApplyAuraName == SPELL_AURA_PERIODIC_DAMAGE_PERCENT)
+                    percentHealth = true;
 
-        if (attacker && attacker->ToPlayer())
-            return;
-
-        ObjectGuid playerGuid = player->GetGUID();
-
-        Session* session = sDungeonMasterMgr->GetSessionByPlayer(playerGuid);
-        if (!session || (!session->IsActive() && !session->EndAfterLoot && !session->EndAfterRewards && !session->PendingRewardEvents) || !Expedition::SameInstance(session->MapId, session->InstanceId,
-                player->GetMapId(), player->GetInstanceId()))
-            return;
-
-        if (attacker)
-        {
-            ObjectGuid attackerGuid = attacker->GetGUID();
-
-            // Session creature damage — scale bosses, pass through trash
-            if (sDungeonMasterMgr->IsSessionCreature(playerGuid, attackerGuid))
-            {
-                float scale = sDungeonMasterMgr->GetSessionCreatureDamageScale(
-                    playerGuid, attackerGuid);
-
-                if (scale < 1.0f)
-                    damage = std::max(1u, static_cast<uint32>(damage * scale));
-
-                return;
-            }
-        }
-
-        // Non-session attacker (environmental hazards, traps, etc.)
-        float envScale = sDungeonMasterMgr->GetEnvironmentalDamageScale(playerGuid);
-        if (envScale < 1.0f)
-            damage = static_cast<uint32>(damage * envScale);
-
-        uint32 maxHp = player->GetMaxHealth();
-        uint32 cap   = std::max(1u, static_cast<uint32>(maxHp * ENV_DAMAGE_MAX_PCT));
-
-        if (damage > cap)
-            damage = cap;
-
-        if (damage == 0)
-            damage = 1;
+        damage = sDungeonMasterMgr->LimitSessionDamage(target, attacker, damage, percentHealth);
     }
+
 };
 
 void AddSC_dm_unit_script()

@@ -3,6 +3,8 @@
 #define DM_RUN_POLICY_H
 
 #include "DMExpeditionPolicy.h"
+#include "DMPursuitPolicy.h"
+#include "DMGearPolicy.h"
 
 #include <cstdint>
 #include <deque>
@@ -47,6 +49,12 @@ float SpellTemplateAdjustment(bool generatedBudget, uint8_t targetLevel, uint8_t
 // independently of which destination maps are currently enabled.
 std::vector<std::pair<uint32_t, uint32_t>> BossSourceRoster();
 
+uint32_t LimitActorHit(uint32_t damage, uint32_t maximumHealth, float maximumFraction, bool finalDamage = true);
+uint32_t RebudgetHealth(uint32_t health, uint32_t previousMaximum, uint32_t maximum, bool freshPull);
+float GroupBossLevelFactor(Profile const& profile, Snapshot const& snapshot, bool health);
+bool GearReferenceLevelAllowed(uint8_t previous, uint8_t current);
+Gear::Assessment MergeGearHighWater(Gear::Assessment const& previous, Gear::Assessment const& current);
+
 struct ActorBaseStats
 {
     bool Available = false;
@@ -63,6 +71,8 @@ struct ActorBudget
     float DamageMaximum = 1;
     uint32_t Armor = 0;
 };
+ActorBaseStats TargetLevelBaseStats(uint8_t level, std::array<float, 3> const& health,
+    std::array<float, 3> const& damage, float attackPower, uint32_t armor, uint8_t transitionLevels);
 ActorBudget BuildActorBudget(uint8_t level, ActorBaseStats const& base, float healthFactor,
     float damageFactor, float armorFactor = 1);
 std::vector<uint32_t> BossTemplateOrder(std::vector<uint32_t> eligible, uint32_t initialEntry,
@@ -127,6 +137,8 @@ float LegacyFloorScale(uint32_t tier, float growth, uint32_t threshold, float fa
 struct RunRules
 {
     bool Valid = true;
+    ScalingSettings Scaling;
+    PursuitSettings Pursuit;
     uint32_t TimeLimitSeconds = 0;
     uint32_t LegacyBossCount = 1;
     float LegacyMobDensity = 1;
@@ -141,8 +153,8 @@ struct RunRules
     uint8_t AdmissionMinimum = 10;
     bool RespawnAtStart = true;
     bool AnnounceCompletion = true;
-    float BossHealthMultiplier = 8.0f;
-    float BossDamageMultiplier = 1.5f;
+    float BossHealthMultiplier = 24.0f;
+    float BossDamageMultiplier = 8.0f;
     float EliteHealthMultiplier = 2.0f;
     float EliteDamageMultiplier = 1.5f;
     float ExperienceMultiplier = 1.0f;
@@ -154,7 +166,7 @@ struct RunRules
     uint32_t CompletionEpicChance = 15;
     float RareHealthMultiplier = 4.0f;
     float RareDamageMultiplier = 2.0f;
-    float AggroRadius = 15.0f;
+    float AggroRadius = 30.0f;
     uint32_t RecentEntryLimit = 12;
     uint32_t ItemChance = 80;
     uint32_t EliteChance = 20;

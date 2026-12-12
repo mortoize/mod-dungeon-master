@@ -5,6 +5,7 @@
 
 #include "DMConfig.h"
 #include "DMExpeditionRuntime.h"
+#include "DMGearAssessment.h"
 #include "DMRewardService.h"
 #include "DungeonMasterMgr.h"
 #include "Log.h"
@@ -22,10 +23,13 @@ public:
     {
         sDMConfig->LoadConfig(reload);
         LoadExpeditionSettings();
+        if (reload && _started)
+            Gear::LoadGearReferenceCatalog();
     }
 
     void OnStartup() override
     {
+        _started = true;
         InitializeRewardService();
         if (!sDMConfig->IsEnabled())
         {
@@ -33,6 +37,7 @@ public:
             return;
         }
 
+        Gear::LoadGearReferenceCatalog();
         LoadGeneratedModelBounds();
         sDungeonMasterMgr->Initialize();
         sRoguelikeMgr->Initialize();
@@ -66,6 +71,9 @@ public:
             sRoguelikeMgr->Update(diff);
         }
     }
+
+private:
+    bool _started = false;
 };
 
 void AddSC_dm_world_script()

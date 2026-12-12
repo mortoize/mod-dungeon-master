@@ -67,6 +67,9 @@ std::string EntryStatus(Player* player, Expedition::Profile const& profile, Expe
     if (error.empty())
         error = ExpeditionGroupFailure(player, profile.RunMode);
 
+    if (error.empty())
+        error = ExpeditionMemberFailure(profile, members);
+
     return error.empty() ? ExpeditionAdmissionFailure(profile, snapshot) : error;
 }
 std::string EmblemDescription(Expedition::Mode mode, Expedition::Tier tier)
@@ -189,7 +192,8 @@ public:
                 "The same adventure remains after a wipe or temporary exit.\n\n"
                 "Choose Party, Raid 10 or Raid 25, then choose Normal, Heroic or Mythic independently. "
                 "Bots count as group members; a raid keeps its full combat budget even with fewer participants.\n\n"
-                "Enemies follow the group's starting level and equipment has a limited scaling effect. "
+                "Enemies scale to your group level and level-relative equipment. Stronger gear still helps; "
+                "Normal, Heroic and Mythic have separate combat budgets. "
                 "Rewards remain within your mode, difficulty and character-level limits.\n\n"
                 "Use .dm out and .dm in for temporary exits. Combat, death and unsafe movement block teleporting. "
                 "Empty runs expire; bots cannot keep an abandoned expedition alive forever.");
@@ -327,10 +331,21 @@ private:
             auto profile = GetExpeditionProfile(selection.Mode, Expedition::Tier(tier));
             Expedition::Snapshot snapshot;
             std::string failure = EntryStatus(player, profile, snapshot);
-            text += Acore::StringFormat("\n{}: level {}-{}, group iLvl {:.0f}+, member iLvl {:.0f}+.",
-                Expedition::TierName(Expedition::Tier(tier)), std::max(profile.Entry.MinLevel,
-                    GetExpeditionSettings().Rules.AdmissionMinimum), profile.Entry.MaxLevel,
-                profile.Entry.MinAverageItemLevel, profile.Entry.MinMemberItemLevel);
+            text += Acore::StringFormat("\n{}: level {}-{}.", Expedition::TierName(Expedition::Tier(tier)),
+                std::max(profile.Entry.MinLevel, GetExpeditionSettings().Rules.AdmissionMinimum),
+                profile.Entry.MaxLevel);
+            if (profile.Entry.GearGate != Expedition::GearGateMode::Off
+                && (profile.Entry.MinAverageItemLevel > 0 || profile.Entry.MinMemberItemLevel > 0))
+                text += Acore::StringFormat(" Equipped iLvl: group {:.0f}+, each member {:.0f}+.",
+                    profile.Entry.MinAverageItemLevel, profile.Entry.MinMemberItemLevel);
+            if (profile.Entry.GearGate == Expedition::GearGateMode::LevelRelative)
+                text += Acore::StringFormat(" Gear readiness: group {:.0f}+, each member {:.0f}+; "
+                    "current {:.1f}, lowest {:.1f}.", profile.Entry.MinAverageReadiness,
+                    profile.Entry.MinMemberReadiness, snapshot.AverageReadiness, snapshot.MinimumReadiness);
+            else if (profile.Entry.GearGate == Expedition::GearGateMode::Off)
+                text += " Equipment entry checks are disabled for this profile.";
+
+            text += " Bots meet the same requirements.";
             if (failure.empty())
                 ActionLine(player, Expedition::TierName(Expedition::Tier(tier)), TierBase + tier);
             else
@@ -345,7 +360,8 @@ private:
         auto profile = GetExpeditionProfile(selection.Mode, selection.Tier);
         Expedition::Snapshot snapshot;
         std::string error = EntryStatus(player, profile, snapshot);
-        auto band = Expedition::ResolveLootBand(profile, uint8(std::round(snapshot.AverageLevel)));
+        auto band = Expedition::ResolveAdaptiveLootBand(profile, uint8(std::round(snapshot.AverageLevel)),
+            snapshot.AverageReadiness);
         std::string text = Acore::StringFormat("{} / {}\n\nGroup: {}/{}; average level {:.1f}; equipped iLvl {:.1f}.\n"
             "Equipment rewards: iLvl {}-{}, limited by each recipient's level and usable equipment.\n\n{}\n\n"
             "Your location, enemies and boss abilities are randomized once when you enter. "
@@ -353,6 +369,13 @@ private:
             Expedition::TierName(selection.Tier), snapshot.Participants, Expedition::Capacity(selection.Mode),
             snapshot.AverageLevel, snapshot.AverageItemLevel, band.Minimum, band.Maximum,
             EmblemDescription(selection.Mode, selection.Tier));
+        text += Acore::StringFormat("\n\nLevel-relative gear readiness: average {:.1f}, lowest {:.1f}. "
+            "100 represents reference equipment for each member's own level and role. "
+            "This is separate from equipped iLvl; weapons, offhands and useful permanent stats count.",
+            snapshot.AverageReadiness, snapshot.MinimumReadiness);
+        text += Acore::StringFormat("\n\nEnemies detect eligible targets within {:.0f} yards and keep pursuing "
+            "through reachable areas. Stepping away does not reset a fight.",
+            GetExpeditionSettings().Rules.Pursuit.AcquisitionRadius);
         text += "\n\n" + EstimatedDuration(selection.Mode, selection.Tier);
         text += "\n\nPossible boss natures include Fire, Frost, Shadow and Physical, sometimes mixed. "
             "Exact abilities and phase thresholds remain a surprise.";

@@ -83,8 +83,8 @@ void DMConfig::LoadConfig(bool reload)
     _soloMultiplier  = sConfigMgr->GetOption<float> ("DungeonMaster.Scaling.SoloMultiplier",    0.50f);
     _eliteHealthMult = sConfigMgr->GetOption<float> ("DungeonMaster.Scaling.EliteHealthMult",   2.0f);
     _eliteDamageMult = sConfigMgr->GetOption<float> ("DungeonMaster.Scaling.EliteDamageMult",   1.5f);
-    _bossHealthMult  = sConfigMgr->GetOption<float> ("DungeonMaster.Scaling.BossHealthMult",    8.0f);
-    _bossDamageMult  = sConfigMgr->GetOption<float> ("DungeonMaster.Scaling.BossDamageMult",    1.5f);
+    _bossHealthMult  = sConfigMgr->GetOption<float> ("DungeonMaster.Scaling.BossHealthMult",    24.0f);
+    _bossDamageMult  = sConfigMgr->GetOption<float> ("DungeonMaster.Scaling.BossDamageMult",    8.0f);
 
     // Rewards
     _baseGold     = sConfigMgr->GetOption<uint32>("DungeonMaster.Rewards.BaseGold",    50000);
@@ -98,7 +98,7 @@ void DMConfig::LoadConfig(bool reload)
     // Dungeon settings
     _bossCount       = sConfigMgr->GetOption<uint32>("DungeonMaster.Dungeon.BossCount",      1);
     _eliteChance     = sConfigMgr->GetOption<uint32>("DungeonMaster.Dungeon.EliteChance",    20);
-    _aggroRadius     = sConfigMgr->GetOption<float> ("DungeonMaster.Dungeon.AggroRadius",    15.0f);
+    _aggroRadius     = sConfigMgr->GetOption<float> ("DungeonMaster.Dungeon.AggroRadius",    30.0f);
     _rareSpawnChance = sConfigMgr->GetOption<uint32>("DungeonMaster.Dungeon.RareSpawnChance", 5);
     _rareHealthMult  = sConfigMgr->GetOption<float> ("DungeonMaster.Scaling.RareHealthMult",  4.0f);
     _rareDamageMult  = sConfigMgr->GetOption<float> ("DungeonMaster.Scaling.RareDamageMult",  2.0f);
@@ -159,11 +159,11 @@ void DMConfig::LoadConfig(bool reload)
     validFloat(_xpMultiplier, 1, 0, 100, "Rewards.XPMultiplier");
     validFloat(_eliteDamageMult, 1.5f, .1f, 100, "Scaling.EliteDamageMult");
     validFloat(_eliteHealthMult, 2, .1f, 1000, "Scaling.EliteHealthMult");
-    validFloat(_bossDamageMult, 1.5f, .1f, 100, "Scaling.BossDamageMult");
-    validFloat(_bossHealthMult, 8, .1f, 10000, "Scaling.BossHealthMult");
+    validFloat(_bossDamageMult, 8, .1f, 100, "Scaling.BossDamageMult");
+    validFloat(_bossHealthMult, 24, .1f, 10000, "Scaling.BossHealthMult");
     validFloat(_rareHealthMult, 4, .1f, 1000, "Scaling.RareHealthMult");
     validFloat(_rareDamageMult, 2, .1f, 100, "Scaling.RareDamageMult");
-    validFloat(_aggroRadius, 15, 2, 60, "Dungeon.AggroRadius");
+    validFloat(_aggroRadius, 30, 1, 60, "Dungeon.AggroRadius");
     validFloat(_roguelikeHpScaling, .1f, 0, 10, "Roguelike.HpScalingPerTier");
     validFloat(_roguelikeDmgScaling, .08f, 0, 10, "Roguelike.DmgScalingPerTier");
     validFloat(_roguelikeArmorScaling, .05f, 0, 10, "Roguelike.ArmorScalingPerTier");

@@ -44,6 +44,7 @@ ExpeditionSettings const& GetExpeditionSettings();
 Expedition::Profile GetExpeditionProfile(Expedition::Mode mode, Expedition::Tier tier);
 std::string ExpeditionAdmissionFailure(Expedition::Profile const& profile, Expedition::Snapshot const& snapshot);
 std::string ExpeditionGroupFailure(Player* leader, Expedition::Mode mode);
+std::string ExpeditionMemberFailure(Expedition::Profile const& profile, std::vector<Player*> const& members);
 std::vector<Player*> CollectExpeditionMembers(Player* leader, std::string& failure);
 Expedition::Snapshot SnapshotExpeditionMembers(std::vector<Player*> const& players);
 bool IsExpeditionInstance(uint32 instanceId);

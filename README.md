@@ -280,3 +280,11 @@ AGPL 3.0 — see [LICENSE](LICENSE).
 The [complete research and next-iteration roadmap](docs/expeditions/README.md) records the planned dungeon/raid,
 phased boss AI, environment, interface and reward changes. Proposed features are marked as design work; this
 documentation update does not implement them.
+
+
+## Generated combat update
+
+See [combat, pursuit and level-relative equipment](docs/COMBAT_SCALING.md) for the30-yard acquisition,
+reachable-instance pursuit, shared level/gear scaling, configurable low-level Heroic/Mythic gates and deployment
+configuration notes. Formula version3 requires the companion Playerbot core read-only loot inspection and socket veto
+APIs; no PR or automatic production deployment is part of this source change.

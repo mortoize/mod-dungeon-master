@@ -6,6 +6,7 @@
 
 #include "Creature.h"
 #include "DMExpeditionRuntime.h"
+#include "DMPursuitRuntime.h"
 #include "DynamicObject.h"
 #include "DungeonMasterMgr.h"
 #include "Log.h"
@@ -18,6 +19,7 @@
 #include "Player.h"
 #include "PublicEncounterHazards.h"
 #include "ScriptedCreature.h"
+#include "ScriptMgr.h"
 #include "Spell.h"
 #include "SpellAuraEffects.h"
 #include "SpellAuras.h"
@@ -25,18 +27,18 @@
 #include "SpellMgr.h"
 #include "SpellScript.h"
 #include "SpellScriptLoader.h"
-#include "Timer.h"
 #include "TemporarySummon.h"
+#include "Timer.h"
 
 #include <algorithm>
 #include <atomic>
 #include <cmath>
-#include <optional>
 #include <mutex>
+#include <optional>
 #include <sstream>
 #include <string>
-#include <unordered_set>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 
 namespace DungeonMaster
@@ -127,7 +129,8 @@ public:
     PhasedEncounterAI(Creature* creature, EncounterContext context, EncounterSettings const& settings)
         : ScriptedAI(creature), _context(std::move(context)), _settings(settings),
           _timeline(BuildPlan(_context, settings), settings), _mapId(creature->GetMapId()),
-          _instanceId(creature->GetInstanceId()), _casterGuid(creature->GetGUID().GetRawValue()), _visuals(creature)
+          _instanceId(creature->GetInstanceId()), _casterGuid(creature->GetGUID().GetRawValue()),
+          _visuals(creature), _pursuit(creature)
     {
         if (!_timeline.Plan().IsValid())
             LOG_ERROR("module", "Dungeon Master encounter{} cannot activate: {}", _context.EncounterId, _timeline.Plan().Failure);
@@ -145,19 +148,31 @@ public:
 
     void Reset() override
     {
-        Cleanup();
+        if (!Cleanup())
+            return;
+
+        CreatureAI* expected = this;
+        Creature* actor = NormalizeGeneratedCombatActor(me);
+        if (!actor || actor->AI() != expected)
+            return;
+
+        Map* map = actor->GetMap();
+        ObjectGuid guid = actor->GetGUID();
         _timeline.Reset();
-        me->SetFaction(14);
-        me->SetReactState(_timeline.Plan().IsValid() ? REACT_AGGRESSIVE : REACT_PASSIVE);
-        me->ReplaceAllNpcFlags(UNIT_NPC_FLAG_NONE);
-        me->RemoveUnitFlag(UNIT_FLAG_NON_ATTACKABLE | UNIT_FLAG_NOT_SELECTABLE | UNIT_FLAG_IMMUNE_TO_PC
+        actor->SetFaction(14);
+        actor->SetReactState(_timeline.Plan().IsValid() ? REACT_AGGRESSIVE : REACT_PASSIVE);
+        actor->ReplaceAllNpcFlags(UNIT_NPC_FLAG_NONE);
+        actor->RemoveUnitFlag(UNIT_FLAG_NON_ATTACKABLE | UNIT_FLAG_NOT_SELECTABLE | UNIT_FLAG_IMMUNE_TO_PC
             | UNIT_FLAG_IMMUNE_TO_NPC | UNIT_FLAG_PACIFIED);
-        me->RemoveAllAuras();
-        me->SetPower(POWER_MANA, me->GetMaxPower(POWER_MANA));
-        me->SetCombatMovement(true);
-        _following = false;
-        _nextLeashCheck = 0;
-        SetGeneratedEncounterState(me, _context.EncounterId, EncounterStatus::NotStarted);
+        actor->RemoveAllAuras();
+        if (map->GetCreature(guid) != actor || actor->AI() != expected)
+            return;
+
+        actor->SetPower(POWER_MANA, actor->GetMaxPower(POWER_MANA));
+        actor->SetCombatMovement(false);
+        sDungeonMasterMgr->FinishActorPull(actor);
+        _pursuit.Reset(actor);
+        SetGeneratedEncounterState(actor, _context.EncounterId, EncounterStatus::NotStarted);
     }
 
     void JustEngagedWith(Unit*) override
@@ -167,62 +182,113 @@ public:
             EnterEvadeMode();
             return;
         }
+        Creature* actor = me;
+        Map* map = actor->GetMap();
+        ObjectGuid guid = actor->GetGUID();
+        CreatureAI* expected = this;
+        bool prepared = sDungeonMasterMgr->PrepareActorPull(actor);
+        if (map->GetCreature(guid) != actor || actor->AI() != expected)
+            return;
+
+        if (!prepared)
+        {
+            EnterEvadeMode();
+            return;
+        }
         _timeline.Start(NowMs());
-        SetGeneratedEncounterState(me, _context.EncounterId, EncounterStatus::InProgress);
+        SetGeneratedEncounterState(actor, _context.EncounterId, EncounterStatus::InProgress);
         AnnouncePhase(false);
     }
 
     void EnterEvadeMode(EvadeReason reason = EVADE_REASON_OTHER) override
     {
-        Cleanup();
+        if (!Cleanup())
+            return;
+
         _timeline.Stop();
         SetGeneratedEncounterState(me, _context.EncounterId, EncounterStatus::NotStarted);
-        ScriptedAI::EnterEvadeMode(reason);
+        Creature* actor = me;
+        Map* map = actor->GetMap();
+        ObjectGuid guid = actor->GetGUID();
+        CreatureAI* expected = this;
+        actor->SetCannotReachTarget();
+        if (!_EnterEvadeMode(reason) || map->GetCreature(guid) != actor || actor->AI() != expected)
+            return;
+
+        Reset();
+        if (map->GetCreature(guid) != actor || actor->AI() != expected)
+            return;
+
+        sScriptMgr->OnUnitEnterEvadeMode(actor, reason);
+        if (map->GetCreature(guid) != actor || actor->AI() != expected)
+            return;
+
+        _pursuit.ReturnHome(actor, reason);
     }
+
+    void EvadeTimerExpired() override { me->SetCannotReachTarget(); }
+    void JustReachedHome() override { _pursuit.ReachedHome(me); }
 
     void JustDied(Unit*) override
     {
-        Cleanup();
+        if (!Cleanup())
+            return;
+
         _timeline.Stop();
+        sDungeonMasterMgr->FinishActorPull(me);
+        _pursuit.Reset(me);
         SetGeneratedEncounterState(me, _context.EncounterId, EncounterStatus::Done);
         sDungeonMasterMgr->OnCreatureDeathHook(me);
     }
 
+    void MoveInLineOfSight(Unit*) override
+    {
+        if (_timeline.Plan().IsValid() && me->IsAlive() && !me->HasReactState(REACT_PASSIVE))
+            if (Unit* target = _pursuit.Acquire(me))
+                AttackStart(target);
+    }
+
     void AttackStart(Unit* target) override
     {
-        if (!_timeline.Plan().IsValid() || !target || !CanActivateGeneratedEncounter(me, _context.EncounterId))
+        if (!_timeline.Plan().IsValid() || !CanActivateGeneratedEncounter(me, _context.EncounterId)
+            || !_pursuit.AllowsTarget(me, target, false))
             return;
 
-        if (me->Attack(target, true))
-        {
-            if (_pending)
-            {
-                auto pattern = GetMechanic(_pending->Id).Pattern;
-                if (pattern == MechanicPattern::Cone || pattern == MechanicPattern::SelfArea)
-                {
-                    me->GetMotionMaster()->MoveIdle();
-                    me->SetFacingTo(_pending->Destination.GetOrientation());
-                    _following = false;
-                    return;
-                }
-            }
-            if (me->GetHomePosition().GetExactDist2d(target->GetPositionX(), target->GetPositionY()) <= _context.RoomRadius)
-            {
-                me->GetMotionMaster()->MoveChase(target);
-                _following = true;
-            }
-            else
-            {
-                me->GetMotionMaster()->MoveIdle();
-                _following = false;
-            }
-        }
+        Creature* actor = me;
+        Map* map = actor->GetMap();
+        ObjectGuid guid = actor->GetGUID();
+        CreatureAI* expected = this;
+        if (!actor->Attack(target, true))
+            return;
+
+        if (map->GetCreature(guid) != actor || actor->AI() != expected)
+            return;
+
+        _pursuit.Update(actor, actor->GetVictim(), FixedTelegraph());
     }
 
     void UpdateAI(uint32) override
     {
-        if (!me->IsAlive() || !UpdateVictim())
+        if (!me->IsAlive())
             return;
+
+        Creature* actor = me;
+        Map* map = actor->GetMap();
+        ObjectGuid guid = actor->GetGUID();
+        CreatureAI* expected = this;
+        bool victim = UpdateVictim();
+        if (map->GetCreature(guid) != actor || actor->AI() != expected)
+            return;
+
+        if (!victim)
+        {
+            MoveInLineOfSight(nullptr);
+            return;
+        }
+        // SelectVictim faces the current threat target before returning. Restore
+        // the advertised direction without launching a new facing/movement spline.
+        if (FixedTelegraph() && !actor->HasUnitState(UNIT_STATE_CANNOT_TURN))
+            actor->SetOrientation(_pending->Destination.GetOrientation());
 
         uint64 now = NowMs();
         if (!PublicEncounter::IsCustomEncounterMode(_mapId, _instanceId))
@@ -230,33 +296,13 @@ public:
             EnterEvadeMode();
             return;
         }
-        if (now >= _nextLeashCheck)
+        if (_timeline.Advance(actor->GetHealthPct(), actor->IsAlive(), now))
         {
-            _nextLeashCheck = now + 1000;
-            float leash = std::clamp(_context.RoomRadius, .5f, 60.0f);
-            if (me->GetExactDist2d(me->GetHomePosition().GetPositionX(), me->GetHomePosition().GetPositionY()) > leash || !me->IsWithinDistInMap(me->GetVictim(), 65.0f))
-            {
-                EnterEvadeMode();
+            // Burst crossings jump once; threat and the connected pursuit domain survive.
+            if (!CleanupPhase())
                 return;
-            }
-        }
-        if (_timeline.Advance(me->GetHealthPct(), me->IsAlive(), now))
-        {
-            // Burst crossings jump straight to the final reached phase, with one grace window.
-            // Threat/HP are retained, previous casts, auras and areas are atomically cancelled.
-            CleanupPhase();
+
             AnnouncePhase(true);
-        }
-        bool follow = !_pending && me->GetHomePosition().GetExactDist2d(me->GetVictim()->GetPositionX(),
-            me->GetVictim()->GetPositionY()) <= _context.RoomRadius;
-        if (follow != _following)
-        {
-            _following = follow;
-            me->SetCombatMovement(follow);
-            if (follow)
-                me->GetMotionMaster()->MoveChase(me->GetVictim());
-            else
-                me->GetMotionMaster()->MoveIdle();
         }
         std::erase_if(_groundHazards, [now](auto const& hazard) { return hazard.second <= now; });
         if (_pending && now >= _pending->CastAt)
@@ -264,12 +310,26 @@ public:
             PendingMechanic pending = *_pending;
             _pending.reset();
             Execute(pending);
-            _following = false;
+            if (map->GetCreature(guid) != actor || actor->AI() != expected)
+                return;
         }
-        if (auto mechanic = _timeline.Next(now, bool(_pending) || me->HasUnitState(UNIT_STATE_CASTING), _groundHazards.size()))
+        if (auto mechanic = _timeline.Next(now, bool(_pending) || actor->HasUnitState(UNIT_STATE_CASTING),
+            _groundHazards.size()))
+        {
             Prepare(*mechanic, now);
+            if (map->GetCreature(guid) != actor || actor->AI() != expected)
+                return;
+        }
+        auto action = _pursuit.Update(actor, actor->GetVictim(), FixedTelegraph());
+        if (map->GetCreature(guid) != actor || actor->AI() != expected)
+            return;
 
-        if (!_pending)
+        if (action == PursuitAction::ResetNoPath || action == PursuitAction::LostRun)
+        {
+            EnterEvadeMode(action == PursuitAction::ResetNoPath ? EVADE_REASON_NO_PATH : EVADE_REASON_OTHER);
+            return;
+        }
+        if (!_pending && action == PursuitAction::Melee)
             DoMeleeAttackIfReady();
     }
 
@@ -321,7 +381,8 @@ public:
         std::ostringstream text;
         text << "Plan v" << _timeline.Plan().Version << ", encounter " << _context.EncounterId
             << ", phase " << _timeline.PhaseIndex() + 1 << '/' << _timeline.Plan().Phases.size()
-            << ", arena radius " << _context.RoomRadius << ", ground hazards " << _groundHazards.size();
+            << ", arena radius " << _context.RoomRadius << ", ground hazards " << _groundHazards.size()
+            << "\n" << _pursuit.Describe(me);
         for (size_t index = 0; index < _timeline.Plan().Phases.size(); ++index)
         {
             auto const& phase = _timeline.Plan().Phases[index];
@@ -347,6 +408,12 @@ public:
     }
 
 private:
+    bool FixedTelegraph() const
+    {
+        return _pending && (GetMechanic(_pending->Id).Pattern == MechanicPattern::Cone
+            || GetMechanic(_pending->Id).Pattern == MechanicPattern::SelfArea);
+    }
+
     static EncounterPlan BuildPlan(EncounterContext& context, EncounterSettings const& settings)
     {
         if (context.AvailableMechanics.empty())
@@ -372,7 +439,7 @@ private:
         me->TextEmote(text.c_str(), nullptr, true);
     }
 
-    float SpellRadius(MechanicDefinition const& definition) const
+    float SpellRadius(MechanicDefinition const& definition, Position const& destination) const
     {
         SpellInfo const* info = sSpellMgr->GetSpellInfo(definition.RootSpell);
         float native = info ? info->GetEffect(EFFECT_0).CalcRadius(me) : 0;
@@ -381,7 +448,13 @@ private:
 
         // A telegraphed area must leave meaningful escape room even in a small arena.
         float cap = definition.Pattern == MechanicPattern::Cone ? _context.RoomRadius * .65f : _context.RoomRadius * .35f;
-        return std::clamp(std::min(native, cap), 2.0f, definition.Pattern == MechanicPattern::Cone ? 20.0f : 10.0f);
+        float radius = std::clamp(std::min(native, cap), 2.0f,
+            definition.Pattern == MechanicPattern::Cone ? 20.0f : 10.0f);
+        if (definition.Pattern == MechanicPattern::Cone || definition.Pattern == MechanicPattern::SelfArea
+            || definition.Pattern == MechanicPattern::Ground)
+            return FitMechanicRadius(radius, GeneratedMechanicClearance(me, destination, 30));
+
+        return radius;
     }
 
     void Prepare(Mechanic mechanic, uint64 now)
@@ -397,13 +470,18 @@ private:
         pending.Target = target->GetGUID();
         pending.Destination.Relocate(*target);
         pending.CastAt = now + definition.TelegraphMs;
-        pending.Radius = SpellRadius(definition);
         if (definition.Pattern == MechanicPattern::SelfArea || definition.Pattern == MechanicPattern::Cone)
         {
             pending.Destination.Relocate(*me);
             pending.Destination.SetOrientation(me->GetAngle(target));
-            me->SetCombatMovement(false);
-            me->GetMotionMaster()->MoveIdle();
+        }
+        pending.Radius = SpellRadius(definition, pending.Destination);
+        if (pending.Radius <= 0)
+            return; // A corridor without genuine escape space must not become an unavoidable area attack.
+
+        if (definition.Pattern == MechanicPattern::SelfArea || definition.Pattern == MechanicPattern::Cone)
+        {
+            _pursuit.Stop(me);
             me->SetFacingTo(pending.Destination.GetOrientation());
         }
         if (definition.TelegraphMs)
@@ -489,6 +567,15 @@ private:
             ForgetHazards(pending);
             return;
         }
+        if ((definition.Pattern == MechanicPattern::Cone || definition.Pattern == MechanicPattern::SelfArea
+            || definition.Pattern == MechanicPattern::Ground)
+            && FitMechanicRadius(pending.Radius,
+                GeneratedMechanicClearance(me, pending.Destination, 30)) + .001f < pending.Radius)
+        {
+            // A door may have closed during the warning. Cancel rather than change its fixed advertised shape.
+            ForgetHazards(pending);
+            return;
+        }
         if (definition.Pattern == MechanicPattern::Cone || definition.Pattern == MechanicPattern::SelfArea)
         {
             // Taunts may change the victim during a warning. A knockback may move the
@@ -515,7 +602,7 @@ private:
         // control percentages and buff amounts keep their researched native semantics.
         // The raw weapon range is divided by the borrowed template's modifiers;
         // UpdateDamagePhysical writes the normalized generated budget here.
-        int32 damage = std::max<int32>(1, int32(me->GetFloatValue(UNIT_FIELD_MINDAMAGE) * definition.DamageMultiplier));
+        int32 damage = ClampMechanicDamage(me->GetFloatValue(UNIT_FIELD_MINDAMAGE), definition.DamageMultiplier);
         if (definition.Scaling == MechanicScaling::Periodic && definition.Pattern == MechanicPattern::Ground)
         {
             // EffectPersistentAA does not consume per-cast radius/duration overrides.
@@ -589,46 +676,68 @@ private:
             _groundHazards.emplace_back(pending.HazardId, NowMs() + definition.LifetimeMs);
     }
 
-    void CleanupPhase()
+    bool CleanupPhase()
     {
+        Creature* actor = me;
+        Map* map = actor->GetMap();
+        ObjectGuid actorGuid = actor->GetGUID();
+        CreatureAI* expected = this;
+        auto present = [&] { return map->GetCreature(actorGuid) == actor && actor->AI() == expected; };
         _generation = ++CastGeneration;
         _pending.reset();
         _fixedDestination.reset();
         _groundHazards.clear();
-        _visuals.DespawnAll();
+        std::vector<ObjectGuid> targets(_auraTargets.begin(), _auraTargets.end());
+        _auraTargets.clear();
+        for (auto const& reference : map->GetPlayers())
+            if (Player* player = reference.GetSource())
+            {
+                targets.push_back(player->GetGUID());
+                if (Unit* pet = player->GetGuardianPet())
+                    targets.push_back(pet->GetGUID());
+            }
         {
             std::lock_guard lock(VisualHelpersMutex);
             for (auto guid : _visualGuids)
                 VisualHelpers.erase(guid.GetRawValue());
         }
         _visualGuids.clear();
-        me->InterruptNonMeleeSpells(true);
-        me->RemoveAllDynObjects();
         PublicEncounter::RemoveCaster(_mapId, _instanceId, _casterGuid);
+        _visuals.DespawnAll();
+        if (!present())
+            return false;
+
+        actor->InterruptNonMeleeSpells(true);
+        if (!present())
+            return false;
+
+        actor->RemoveAllDynObjects();
+        if (!present())
+            return false;
+
         for (auto const& definition : EncounterMechanics())
         {
             if (!definition.Ported)
                 continue;
 
-            me->RemoveAurasDueToSpell(definition.RootSpell, me->GetGUID());
-            for (auto guid : _auraTargets)
-                if (Unit* target = ObjectAccessor::GetUnit(*me, guid))
-                    target->RemoveAurasDueToSpell(definition.RootSpell, me->GetGUID());
+            actor->RemoveAurasDueToSpell(definition.RootSpell, actorGuid);
+            if (!present())
+                return false;
 
-            for (auto const& reference : me->GetMap()->GetPlayers())
-                if (Player* player = reference.GetSource())
-                {
-                    player->RemoveAurasDueToSpell(definition.RootSpell, me->GetGUID());
-                    if (Unit* pet = player->GetGuardianPet())
-                        pet->RemoveAurasDueToSpell(definition.RootSpell, me->GetGUID());
-                }
+            for (auto guid : targets)
+            {
+                if (Unit* target = ObjectAccessor::GetUnit(*actor, guid))
+                    target->RemoveAurasDueToSpell(definition.RootSpell, actorGuid);
+
+                if (!present())
+                    return false;
+            }
         }
-        _auraTargets.clear();
-        me->SetCombatMovement(true);
-        _following = false;
+        actor->SetCombatMovement(false);
+        return true;
     }
 
-    void Cleanup() { CleanupPhase(); }
+    bool Cleanup() { return CleanupPhase(); }
 
     EncounterContext _context;
     EncounterSettings _settings;
@@ -637,11 +746,10 @@ private:
     uint32 _instanceId;
     uint64 _casterGuid;
     SummonList _visuals;
+    GeneratedPursuit _pursuit;
     std::vector<ObjectGuid> _visualGuids;
-    uint64 _nextLeashCheck = 0;
     uint64 _hazardSequence = 0;
     uint64 _generation = ++CastGeneration;
-    bool _following = false;
     std::optional<PendingMechanic> _pending;
     std::optional<std::pair<uint32, Position>> _fixedDestination;
     std::vector<std::pair<uint64, uint64>> _groundHazards;
