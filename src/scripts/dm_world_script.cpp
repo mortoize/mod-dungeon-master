@@ -3,7 +3,9 @@
  * Server lifecycle hooks: config load, startup, update tick, shutdown.
  */
 
+#include "DMAccess.h"
 #include "DMConfig.h"
+#include "FeatureAccessMgr.h"
 #include "DMExpeditionRuntime.h"
 #include "DMGearAssessment.h"
 #include "DMRewardService.h"
@@ -23,6 +25,9 @@ public:
     {
         sDMConfig->LoadConfig(reload);
         LoadExpeditionSettings();
+        if (_started)
+            FeatureAccessMgr::Instance().SetEnabled(Access::Permission, sDMConfig->IsEnabled());
+
         if (reload && _started)
             Gear::LoadGearReferenceCatalog();
     }
@@ -30,6 +35,7 @@ public:
     void OnStartup() override
     {
         _started = true;
+        Access::Initialize();
         InitializeRewardService();
         if (!sDMConfig->IsEnabled())
         {
@@ -63,6 +69,7 @@ public:
 
     void OnUpdate(uint32 diff) override
     {
+        Access::Update();
         UpdateRewardService(diff);
         if (sDMConfig->IsEnabled() || sDungeonMasterMgr->GetActiveSessionCount() > 0
             || sRoguelikeMgr->GetActiveRunCount() > 0)

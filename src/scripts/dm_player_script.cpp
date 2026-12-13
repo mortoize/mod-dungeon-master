@@ -5,10 +5,12 @@
 
 #include "Chat.h"
 #include "Creature.h"
+#include "DMAccess.h"
 #include "DMConfig.h"
 #include "DMExpeditionRuntime.h"
 #include "DungeonMasterMgr.h"
 #include "Group.h"
+#include "InstanceSaveMgr.h"
 #include "Item.h"
 #include "LootMgr.h"
 #include "ObjectAccessor.h"
@@ -52,6 +54,17 @@ public:
         ChatHandler(player->GetSession()).SendSysMessage(
             "Finish the active Dungeon Master fight before socketing gems.");
         return false;
+    }
+
+    bool OnPlayerCanEnterMap(Player* player, MapEntry const* entry, InstanceTemplate const*, MapDifficulty const*, bool) override
+    {
+        if (!player || !entry || !entry->Instanceable())
+            return true;
+
+        Difficulty difficulty = player->GetDifficulty(entry->IsRaid());
+        uint32 instanceId = sInstanceSaveMgr->PlayerGetDestinationInstanceId(player, entry->MapID, difficulty);
+        Session* session = sDungeonMasterMgr->GetSessionByInstance(instanceId);
+        return !session || Access::CanEnter(*session, player);
     }
 
     void OnPlayerLogin(Player* player) override

@@ -1,6 +1,7 @@
 /* mod-dungeon-master — English expedition menu, AGPL v3 */
 #include "Chat.h"
 #include "Creature.h"
+#include "DMAccess.h"
 #include "DMConfig.h"
 #include "DMExpeditionRuntime.h"
 #include "DungeonMasterMgr.h"
@@ -140,6 +141,15 @@ public:
         if (sender != GOSSIP_SENDER_MAIN)
             return true;
 
+        bool startAction = action == Begin || action == BackModes || action == BackTiers || action == Enter
+            || action == LegacyRoguelike || (action >= ModeBase && action < ModeBase + 3)
+            || (action >= TierBase && action < TierBase + 3);
+        if (startAction && !Access::HasCoverage(player))
+        {
+            ChatHandler(player->GetSession()).SendSysMessage("Your group needs an online player with Dungeon Master access. Use .dm access status.");
+            ShowMain(player, creature);
+            return true;
+        }
         Selection selection = ReadSelection(player);
         if (action == Begin || action == BackModes)
         {
@@ -272,6 +282,8 @@ private:
 
                 if (!inside && data && !data->ReturnAllowed)
                     unavailable = "Your original group membership ended. Reentry is closed.";
+                if (!inside && !Access::HasCoverage(*session, player))
+                    unavailable = "An online original participant with DM access is required to return.";
                 if (!inside && player->GetMap()->Instanceable())
                     unavailable = "Leave the other instance before returning.";
 
@@ -286,7 +298,7 @@ private:
         }
         else if (sRoguelikeMgr->IsPlayerInRun(player->GetGUID()))
             ActionLine(player, "End roguelike run", QuitLegacy);
-        else if (sDMConfig->IsEnabled())
+        else if (sDMConfig->IsEnabled() && Access::HasCoverage(player))
         {
             if (GetExpeditionSettings().Enabled)
                 ActionLine(player, "Begin a random expedition", Begin);
@@ -295,7 +307,8 @@ private:
                 ActionLine(player, "Begin a legacy roguelike run", LegacyRoguelike);
         }
         else
-            text += "\n\nNew challenges are currently disabled. Active runs may finish.";
+            text += sDMConfig->IsEnabled() ? "\n\nYour group needs Dungeon Master access. Use .dm access status."
+                : "\n\nNew challenges are currently disabled. Active runs may finish.";
 
         ActionLine(player, "How expeditions work", Info);
         ActionLine(player, "My statistics and records", StatisticsAction);

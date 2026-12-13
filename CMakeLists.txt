@@ -7,6 +7,7 @@ set_property(
   "${CMAKE_CURRENT_LIST_DIR}/src/DMGearPolicy.cpp"
   "${CMAKE_CURRENT_LIST_DIR}/src/DMScalingPolicy.cpp"
   "${CMAKE_CURRENT_LIST_DIR}/src/DMPursuitPolicy.cpp"
+  "${CMAKE_CURRENT_LIST_DIR}/tests/DMAccessPolicyTest.cpp"
   "${CMAKE_CURRENT_LIST_DIR}/tests/DMGearPolicyTest.cpp"
   "${CMAKE_CURRENT_LIST_DIR}/tests/DMScalingPolicyTest.cpp"
   "${CMAKE_CURRENT_LIST_DIR}/tests/DMPursuitPolicyTest.cpp"

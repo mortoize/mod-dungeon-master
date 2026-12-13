@@ -1,4 +1,5 @@
 /* mod-dungeon-master — Expedition lifecycle, AGPL v3 */
+#include "DMAccess.h"
 #include "DMExpeditionRuntime.h"
 #include "Chat.h"
 #include "Config.h"
@@ -856,6 +857,11 @@ bool DungeonMasterMgr::TeleportExpeditionPlayer(Player* player, bool out, std::s
 
     if (!out)
     {
+        if (!Access::HasCoverage(*session, player))
+        {
+            error = "Your expedition needs an online participant with DM access to return.";
+            return false;
+        }
         if (!RefreshScalingContext(*session, false, error))
             return false;
 

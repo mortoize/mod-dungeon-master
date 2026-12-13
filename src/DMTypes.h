@@ -243,6 +243,15 @@ struct Session
         return false;
     }
 
+    PlayerSessionData const* GetPlayerData(ObjectGuid guid) const
+    {
+        for (auto const& player : Players)
+            if (player.PlayerGuid == guid)
+                return &player;
+
+        return nullptr;
+    }
+
     PlayerSessionData* GetPlayerData(ObjectGuid guid)
     {
         for (auto& p : Players)

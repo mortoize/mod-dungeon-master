@@ -4,6 +4,7 @@
  */
 
 #include "DungeonMasterMgr.h"
+#include "DMAccess.h"
 #include "CellImpl.h"
 #include "Chat.h"
 #include "Creature.h"
@@ -667,7 +668,7 @@ Session* DungeonMasterMgr::CreateSession(Player* leader, uint32 difficultyId,
                                           Theme const* themeSnapshot, Expedition::RunRules const* rulesSnapshot,
                                           Expedition::Profile const* profileSnapshot)
 {
-    if (!RewardServiceReady())
+    if (!RewardServiceReady() || !Access::HasCoverage(leader))
         return nullptr;
 
     DifficultyTier const* diff = difficultySnapshot ? difficultySnapshot : sDMConfig->GetDifficulty(difficultyId);
@@ -693,6 +694,9 @@ Session* DungeonMasterMgr::CreateSession(Player* leader, uint32 difficultyId,
     s.EncounterRules = GetExpeditionSettings().EncounterRules;
     s.GeometryRules = GetExpeditionSettings().GeometryRules;
     Group* sourceGroup = leader->GetGroup();
+    s.OriginalGroupGuid = sourceGroup ? sourceGroup->GetGUID() : ObjectGuid::Empty;
+    if (sourceGroup)
+        s.OriginalGroupDifficulty = uint8(sourceGroup->GetDifficulty(sourceGroup->isRaidGroup()));
     Expedition::Mode runMode = Expedition::ModeForGroup(sourceGroup && sourceGroup->isRaidGroup(),
         sourceGroup ? uint8(sourceGroup->GetRaidDifficulty()) : 0);
 
@@ -841,6 +845,9 @@ bool DungeonMasterMgr::StartDungeon(Session* session, std::string* failure)
     };
     if (!session)
         return reject("session", "The expedition session is no longer available.");
+    if (!Access::HasCoverage(*session))
+        return reject("access", "An online original participant with DM access is required.");
+
     if (!session->Rules.Valid)
         return reject("rules", "The expedition's configuration is unavailable.");
     if (!RewardServiceReady())
@@ -941,7 +948,8 @@ bool DungeonMasterMgr::StartDungeon(Session* session, std::string* failure)
 
 bool DungeonMasterMgr::TeleportPartyIn(Session* session)
 {
-    if (!session || !session->PreflightComplete) return false;
+    if (!session || !session->PreflightComplete || !Access::HasCoverage(*session))
+        return false;
     std::string scalingError;
     if (!RefreshScalingContext(*session, true, scalingError))
         return false;

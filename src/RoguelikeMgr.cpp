@@ -4,6 +4,7 @@
  */
 
 #include "RoguelikeMgr.h"
+#include "DMAccess.h"
 #include "Chat.h"
 #include "Creature.h"
 #include "DBCStores.h"
@@ -482,6 +483,13 @@ void RoguelikeMgr::OnDungeonCompleted(uint32 runId, uint32 sessionId)
         return;
 
     RecordCompletedFloor(runId, *completed);
+
+    if (!Access::HasCoverage(*completed))
+    {
+        AnnounceToRun(*run, "The completed floor is saved. An online participant with DM access is required for another floor.");
+        EndRun(runId, true);
+        return;
+    }
 
     // Clean up the DM session (no teleport, no cooldown)
     sDungeonMasterMgr->CleanupRoguelikeSession(sessionId, true);
