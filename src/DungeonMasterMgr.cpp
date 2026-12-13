@@ -67,7 +67,6 @@ static thread_local std::mt19937 tRng{ std::random_device{}() };
 template<typename T>
 static T RandInt(T lo, T hi) { return std::uniform_int_distribution<T>(lo, hi)(tRng); }
 
-static float RandFloat(float lo, float hi) { return std::uniform_real_distribution<float>(lo, hi)(tRng); }
 
 template<typename T>
 static T DrawContent(Session const* session, T low, T high)
@@ -1777,7 +1776,7 @@ void DungeonMasterMgr::ActivatePlannedActors(Session& session, InstanceMap* map)
             if (actor.Life != Expedition::ActorLife::Planned && actor.Life != Expedition::ActorLife::Unloaded)
                 continue;
 
-            if (GameTime::GetGameTime().count() < actor.NextActivationAttempt)
+            if (static_cast<uint64>(GameTime::GetGameTime().count()) < actor.NextActivationAttempt)
                 continue;
 
             bool nearby = false;

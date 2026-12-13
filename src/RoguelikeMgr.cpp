@@ -1023,7 +1023,7 @@ void RoguelikeMgr::ApplyBuffStacks(Player* player, uint32 runId)
     ApplyBuffAura(player, it->second.BuffStacks);
 }
 
-void RoguelikeMgr::RemoveBuffStacks(Player* player, uint32 runId)
+void RoguelikeMgr::RemoveBuffStacks(Player* player, uint32 /*runId*/)
 {
     if (!player || !player->IsInWorld()) return;
     player->RemoveAura(BUFF_SPELL_ID);
