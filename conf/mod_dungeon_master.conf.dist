@@ -367,7 +367,7 @@ DungeonMaster.Expedition.MaximumMobs = 160
 # MaxLevelSpread: 0-79; default Normal 10, Heroic/Mythic 5.
 # MinParticipants: 1 through mode capacity; default Party 1, Raid10 10, Raid25 25.
 # HealthMultiplier: 0.1-20; default Normal 1, Heroic 1.55, Mythic 2.1.
-# DamageMultiplier: 0.1-10; default Normal 1, Heroic 1.25, Mythic 1.5.
+# DamageMultiplier: 0.1-10; default Normal 1, Heroic 2, Mythic 3.
 # GearReference: finite value >=0; default 0 selects a level-relative reference; only used by ItemLevel scaling.
 # GearMinimum/GearMaximum are legacy compatibility fields; use Scaling.Health/Damage limits below.
 # LootMinILvl, LootMaxILvl: 1-284 and min <= max; level-80 reward band.
@@ -550,8 +550,8 @@ DungeonMaster.Scaling.HealthMaximum = 4
 DungeonMaster.Scaling.DamageMinimum = 0.9
 
 # Range: 1-10; invalid values disable new challenges.
-# Default: 1.8
-DungeonMaster.Scaling.DamageMaximum = 1.8
+# Default: 3
+DungeonMaster.Scaling.DamageMaximum = 3
 
 # Range: 1-3; invalid values disable new challenges.
 # Default: 1.2
@@ -585,9 +585,14 @@ DungeonMaster.Scaling.ExpansionTransitionLevels = 5
 # Default: 1
 DungeonMaster.Scaling.CanonicalUnitClass = 1
 
-# Range: 0-3; invalid values disable new challenges.
-# Default: 0
-DungeonMaster.Scaling.BossLevelOffset = 0
+# Boss level is the highest enrolled participant level plus this tier's offset.
+# Player gear/loot references remain at levels 1-80; generated bosses may reach85.
+# Deprecated BossLevelOffset applies to all tiers when present; tier keys override it.
+# Range: 0-5; invalid values disable new challenges.
+# Default: Normal3, Heroic4, Mythic5
+DungeonMaster.Scaling.BossLevelOffset.Normal = 3
+DungeonMaster.Scaling.BossLevelOffset.Heroic = 4
+DungeonMaster.Scaling.BossLevelOffset.Mythic = 5
 
 # Full mode health/damage factors, before role, gear and difficulty.
 # Party uses actual roster with the configured exponents; raids retain full capacity.

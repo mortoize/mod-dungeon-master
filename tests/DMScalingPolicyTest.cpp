@@ -2,6 +2,7 @@
 #include "DMExpeditionPolicy.h"
 #include "DMRunPolicy.h"
 
+#include <cmath>
 #include <gtest/gtest.h>
 #include <limits>
 
@@ -66,7 +67,7 @@ TEST(DMScalingPolicy, PowerCapsAndInvalidAssessmentsCannotBecomeRawItemLevelFall
 {
     auto profile = DefaultProfile(Mode::Party, Tier::Normal);
     EXPECT_FLOAT_EQ(HealthGearMultiplier(profile, ReadyGroup(5, 100, 100)), 4);
-    EXPECT_FLOAT_EQ(DamageGearMultiplier(profile, ReadyGroup(5, 100, 100)), 1.8f);
+    EXPECT_FLOAT_EQ(DamageGearMultiplier(profile, ReadyGroup(5, 100, 100)), 3);
     EXPECT_FLOAT_EQ(HealthGearMultiplier(profile, ReadyGroup(5, 0, 0)), .75f);
     auto invalid = ReadyGroup();
     invalid.GearValid = false;
@@ -358,4 +359,115 @@ TEST(DMScalingPolicy, CapturedRaidModeCannotSelectAPartyMapOrAnUndersizedRaidLay
     EXPECT_FALSE(MapSupportsMode(Mode::Raid10, false, 5));
     EXPECT_FALSE(MapSupportsMode(Mode::Raid25, true, 10));
     EXPECT_FALSE(MapSupportsMode(Mode::Raid25, false, 25));
+}
+
+TEST(DMScalingPolicy, BossLevelsFollowHighestParticipantAndTierWithoutRaisingTrash)
+{
+    ScalingSettings settings;
+    for (auto tier : {Tier::Normal, Tier::Heroic, Tier::Mythic})
+    {
+        EXPECT_EQ(GeneratedActorLevel(78, 80, tier, true, settings), 83u + uint32_t(tier));
+        EXPECT_EQ(GeneratedActorLevel(78, 80, tier, false, settings), 78u);
+        EXPECT_EQ(GeneratedActorLevel(1, 1, tier, true, settings), 4u + uint32_t(tier));
+    }
+    EXPECT_EQ(GeneratedActorLevel(0, 80, Tier::Normal, true, settings), 0);
+    EXPECT_EQ(GeneratedActorLevel(80, 81, Tier::Normal, true, settings), 0);
+    EXPECT_EQ(GeneratedActorLevel(80, 80, Tier(3), true, settings), 0);
+    settings.BossLevelOffsets[1] = 6;
+    EXPECT_FALSE(ValidateScalingSettings(settings));
+    EXPECT_EQ(GeneratedActorLevel(80, 80, Tier::Heroic, true, settings), 0);
+}
+
+TEST(DMScalingPolicy, HigherBossStatsContinueWrathCurveAndRejectPlaceholderOrMissingAnchors)
+{
+    auto at80 = TargetLevelBaseStats(80, {5342, 9215, 12600}, {47.2377f, 131.186f, 164.924f}, 642, 9729, 5);
+    auto at83 = TargetLevelBaseStats(83, {5808, 11570, 13945}, {49.2375f, 136.562f, 177.074f}, 805, 10643, 5);
+    auto at84 = ExtendBossBaseStats(84, at80, at83);
+    auto at85 = ExtendBossBaseStats(85, at80, at83);
+    ASSERT_TRUE(at84.Available);
+    ASSERT_TRUE(at85.Available);
+    EXPECT_NEAR(at84.Health, 14424.3f, 1);
+    EXPECT_GT(at85.Health, at84.Health);
+    EXPECT_GT(at85.Damage, at84.Damage);
+    EXPECT_GT(at85.AttackPower, at84.AttackPower);
+    EXPECT_GT(at85.Armor, at84.Armor);
+    EXPECT_TRUE(BuildActorBudget(85, at85, 24, 8).Valid);
+    EXPECT_FALSE(BuildActorBudget(85, {}, 24, 8).Valid);
+    EXPECT_FALSE(BuildActorBudget(86, at85, 24, 8).Valid);
+    EXPECT_FALSE(ExtendBossBaseStats(83, at80, at83).Available);
+    EXPECT_FALSE(ExtendBossBaseStats(86, at80, at83).Available);
+    EXPECT_FALSE(ExtendBossBaseStats(84, {}, at83).Available);
+    auto broken = at83;
+    broken.Health = 1;
+    EXPECT_FALSE(ExtendBossBaseStats(84, at80, broken).Available);
+    broken = at83;
+    broken.Armor = 1;
+    EXPECT_FALSE(ExtendBossBaseStats(84, at80, broken).Available);
+    broken = at83;
+    broken.Damage = std::numeric_limits<float>::quiet_NaN();
+    EXPECT_FALSE(ExtendBossBaseStats(84, at80, broken).Available);
+    broken = at83;
+    broken.Available = false;
+    EXPECT_FALSE(ExtendBossBaseStats(84, at80, broken).Available);
+}
+
+TEST(DMScalingPolicy, TierDamageUsesDurabilityBudgetOnceAndPreservesSoloAndHitCaps)
+{
+    auto group = ReadyGroup(5, 1, 100);
+    auto normal = DefaultProfile(Mode::Party, Tier::Normal);
+    auto heroic = DefaultProfile(Mode::Party, Tier::Heroic);
+    auto mythic = DefaultProfile(Mode::Party, Tier::Mythic);
+    EXPECT_NEAR(DamageMultiplier(normal, group), 4.2f, .0001f);
+    EXPECT_NEAR(DamageMultiplier(heroic, group), 8.4f, .0001f);
+    EXPECT_NEAR(DamageMultiplier(mythic, group), 12.6f, .0001f);
+    EXPECT_NEAR(DamageMultiplier(heroic, ReadyGroup(1)), .5f, .0001f);
+    EXPECT_EQ(LimitActorHit(50000, 40000, heroic.Scaling.ActorHitPercent[1]), 12000u);
+    EXPECT_EQ(GeneratedActorLevel(80, 80, Tier::Heroic, true, heroic.Scaling), 84);
+    auto context = MakeScalingContext(heroic, group);
+    EXPECT_TRUE(context.Valid);
+    EXPECT_EQ(context.Level, 80);
+    EXPECT_FLOAT_EQ(context.ReferenceItemLevel, 200);
+}
+
+TEST(DMScalingPolicy, AverageItemLevelAndParticipantCountDriveIndependentCombatBudgets)
+{
+    auto profile = DefaultProfile(Mode::Party, Tier::Heroic);
+    profile.Scaling.Curve = GearCurve::ItemLevel;
+    profile.Scaling.ItemLevelHealthGrowth = 1.20f;
+    profile.Scaling.ItemLevelDamageGrowth = 1.20f;
+    auto group = ReadyGroup();
+    EXPECT_NEAR(HealthMultiplier(profile, group), 3.1f, .0001f);
+    EXPECT_NEAR(DamageMultiplier(profile, group), 2.8f, .0001f);
+    group.AverageItemLevel = 226;
+    EXPECT_NEAR(HealthMultiplier(profile, group), 4.464f, .0001f);
+    EXPECT_NEAR(DamageMultiplier(profile, group), 4.032f, .0001f);
+    group.Participants = 2;
+    EXPECT_NEAR(HealthMultiplier(profile, group), 4.464f * std::pow(.4f, .85f), .0001f);
+    EXPECT_NEAR(DamageMultiplier(profile, group), 4.032f * std::pow(.4f, .30f), .0001f);
+    group.Participants = 1;
+    EXPECT_NEAR(HealthMultiplier(profile, group), .3348f, .0001f);
+    EXPECT_NEAR(DamageMultiplier(profile, group), .72f, .0001f);
+    group.Participants = 5;
+    group.AverageItemLevel = 277;
+    EXPECT_NEAR(DamageGearMultiplier(profile, group), 2.9445f, .001f);
+    group.AverageItemLevel = 400;
+    EXPECT_FLOAT_EQ(HealthGearMultiplier(profile, group), 4);
+    EXPECT_FLOAT_EQ(DamageGearMultiplier(profile, group), 3);
+}
+
+TEST(DMScalingPolicy, EqualMeanItemLevelHasEqualBudgetsRegardlessOfDistributionOrPowerScores)
+{
+    auto profile = DefaultProfile(Mode::Party, Tier::Heroic);
+    profile.Scaling.Curve = GearCurve::ItemLevel;
+    profile.Scaling.ItemLevelDamageGrowth = 1.20f;
+    auto mixed = Summarize({{80, 200}, {80, 277}});
+    auto balanced = Summarize({{80, 226}, {80, 251}});
+    mixed.OffensivePower = 10;
+    mixed.DurabilityPower = 20;
+    balanced.OffensivePower = 1;
+    balanced.DurabilityPower = 1;
+    EXPECT_FLOAT_EQ(mixed.AverageItemLevel, 238.5f);
+    EXPECT_FLOAT_EQ(balanced.AverageItemLevel, 238.5f);
+    EXPECT_FLOAT_EQ(HealthMultiplier(profile, mixed), HealthMultiplier(profile, balanced));
+    EXPECT_FLOAT_EQ(DamageMultiplier(profile, mixed), DamageMultiplier(profile, balanced));
 }

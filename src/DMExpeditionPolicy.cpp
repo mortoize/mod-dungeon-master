@@ -60,7 +60,7 @@ Profile DefaultProfile(Mode mode, Tier tier)
     profile.Entry.MinParticipants = mode == Mode::Party ? 1 : Capacity(mode);
     profile.Entry.MinAverageItemLevel = mode == Mode::Party ? 0.0f : float(187 + m * 13 + t * 13);
     profile.HealthMultiplier = 1.0f + t * 0.55f;
-    profile.DamageMultiplier = 1.0f + t * 0.25f;
+    profile.DamageMultiplier = 1.0f + t;
     profile.GearReference = 0; // Admission thresholds never choose the combat reference.
     static constexpr uint16_t minimum[3][3] = {{187, 200, 219}, {200, 219, 239}, {213, 232, 251}};
     static constexpr uint16_t maximum[3][3] = {{200, 219, 232}, {219, 239, 251}, {232, 251, 264}};

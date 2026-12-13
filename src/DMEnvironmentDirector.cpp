@@ -15,6 +15,9 @@ bool IsGundrakBridgeDevice(uint32_t map, uint32_t entry)
 std::optional<DeviceState> SpecialDeviceState(uint32_t map, uint32_t entry, bool open,
     std::function<bool(uint32_t)> const& interactionComplete, bool gundrakLowered)
 {
+    if (map == 36 && entry == 16397)
+        return open ? DeviceState::Alternative : DeviceState::Ready;
+
     if (map == 429 && entry == 176907)
         return open ? DeviceState::Alternative : DeviceState::Ready;
 

@@ -154,9 +154,12 @@ public:
                         session->Rules.Emblems.PerBoss, session->Rules.Emblems.Completion, session->Rules.Emblems.Item);
                     if (Creature* creature = map->GetCreature(actor.Guid))
                     {
-                        handler->PSendSysMessage("Boss {}: guid={} faction={} react={} combat={} health={}/{} scale={:.3f} collision={:.2f}x{:.2f} "
+                        handler->PSendSysMessage("Boss {}: level={} attackMs={} armor={} guid={} "
+                            "faction={} react={} combat={} "
+                            "health={}/{} scale={:.3f} collision={:.2f}x{:.2f} "
                             "damage={:.1f}-{:.1f} pos={:.2f},{:.2f},{:.2f},{:.2f}",
-                            creature->GetEntry(), creature->GetGUID().GetRawValue(), creature->GetFaction(),
+                            creature->GetEntry(), creature->GetLevel(), creature->GetAttackTime(BASE_ATTACK),
+                            creature->GetArmor(), creature->GetGUID().GetRawValue(), creature->GetFaction(),
                             uint32(creature->GetReactState()), creature->IsInCombat() ? 1 : 0,
                             creature->GetHealth(), creature->GetMaxHealth(),
                             creature->GetObjectScale(),

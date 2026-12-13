@@ -109,6 +109,7 @@ public:
     EnvironmentDirector(MapProfile const& profile, MapLayout const& layout, StateReader stateReader);
     EnvironmentObject ObjectPolicy(uint32_t entry, uint32_t gameObjectType) const;
     std::optional<bool> GateOpen(uint32_t entry) const;
+    InteractionResult CheckObject(uint32_t entry, bool hasRequiredItem = false, bool inCombat = false) const;
     InteractionResult UseObject(uint32_t entry, bool hasRequiredItem = false, bool inCombat = false);
     void EventActorDied(uint32_t eventId);
     void ResetEvent(uint32_t eventId);

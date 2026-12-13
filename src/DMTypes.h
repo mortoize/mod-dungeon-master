@@ -110,6 +110,7 @@ struct SpawnedCreature
     std::string PreparedDescription;
     uint8 ActivationFailures = 0;
     uint64 NextActivationAttempt = 0;
+    uint64 NextDamageTrace = 0;
     uint32      Entry      = 0;
     bool        IsElite    = false;
     bool        IsBoss     = false;
