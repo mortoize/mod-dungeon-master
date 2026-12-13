@@ -12,6 +12,8 @@
 #include "DMGearAssessment.h"
 #include "DMPursuitRuntime.h"
 #include "DungeonMasterMgr.h"
+#include "DMAccess.h"
+#include "FeatureAccessMgr.h"
 #include "Group.h"
 #include "Map.h"
 #include "MapMgr.h"
@@ -34,6 +36,7 @@ public:
     {
         static ChatCommandTable dmTable =
         {
+            { "access",        HandleAccess,        SEC_PLAYER,         Console::Yes },
             { "rogue",         HandleRogue,         SEC_ADMINISTRATOR,  Console::Yes },
             { "start",         HandleStart,         SEC_ADMINISTRATOR,  Console::Yes },
             { "travel",        HandleTravel,        SEC_ADMINISTRATOR,  Console::Yes },
@@ -50,6 +53,11 @@ public:
         };
         static ChatCommandTable root = { { "dm", dmTable } };
         return root;
+    }
+
+    static bool HandleAccess(ChatHandler* handler, char const* args)
+    {
+        return FeatureAccessMgr::Instance().HandleCommand(handler, Access::Permission, args);
     }
 
     static bool HandleRogue(ChatHandler* handler, std::string const& name, uint32 difficulty, uint32 theme)

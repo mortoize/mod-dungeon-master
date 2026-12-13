@@ -3,6 +3,7 @@
  * Triggers dungeon population when a player enters the instance map.
  */
 
+#include "DMAccess.h"
 #include "Chat.h"
 #include "DMConfig.h"
 #include "DungeonMasterMgr.h"
@@ -22,6 +23,9 @@ public:
 
     void OnPlayerEnterAll(Map* map, Player* player) override
     {
+        if (map && player)
+            Access::CheckEntry(player, map->GetInstanceId());
+
         if (!sDMConfig->IsEnabled() || !map || !player)
             return;
 

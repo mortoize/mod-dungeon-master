@@ -1,4 +1,5 @@
 /* mod-dungeon-master — Expedition lifecycle, AGPL v3 */
+#include "DMAccess.h"
 #include "DMExpeditionRuntime.h"
 #include "Chat.h"
 #include "Config.h"
@@ -608,7 +609,6 @@ Session* DungeonMasterMgr::CreateExpedition(Player* leader, Expedition::Mode mod
     if (!error.empty())
         return nullptr;
 
-    Group* group = leader->GetGroup();
     for (Player* player : players)
         if (GetSessionByPlayer(player->GetGUID()) || IsOnCooldown(player->GetGUID())
             || sRoguelikeMgr->IsPlayerInRun(player->GetGUID()))
@@ -856,6 +856,11 @@ bool DungeonMasterMgr::TeleportExpeditionPlayer(Player* player, bool out, std::s
 
     if (!out)
     {
+        if (!Access::HasCoverage(*session, player))
+        {
+            error = "Your expedition needs an online participant with DM access to return.";
+            return false;
+        }
         if (!RefreshScalingContext(*session, false, error))
             return false;
 

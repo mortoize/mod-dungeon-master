@@ -257,11 +257,15 @@ TEST(DMRunPolicy, SourceBossRosterIncludesEventAndResearchOnlyRaidSourcesWithout
         EXPECT_NE(std::find(roster.begin(), roster.end(), source), roster.end());
 
     for (auto const& profile : MapProfiles())
+    {
         if (profile.Status == MapSupport::Excluded)
+        {
             EXPECT_FALSE(std::any_of(roster.begin(), roster.end(), [&](auto const& source)
             {
                 return source.first == profile.MapId;
             }));
+        }
+    }
 }
 
 TEST(DMRunPolicy, FullTrashPopulationCannotConsumeRequiredBossSlots)
