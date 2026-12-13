@@ -1739,14 +1739,14 @@ void DungeonMasterMgr::ActivatePlannedActors(Session& session, InstanceMap* map)
     for (auto& actor : session.SpawnedCreatures)
         if (Creature* creature = actor.Guid ? map->GetCreature(actor.Guid) : nullptr; creature && creature->IsAlive())
         {
-            bool near = false;
+            bool participantNearby = false;
             for (auto const& participant : session.Players)
                 if (Player* player = ObjectAccessor::FindPlayer(participant.PlayerGuid); player
                     && Expedition::SameInstance(session.MapId, session.InstanceId, player->GetMapId(), player->GetInstanceId())
                     && player->GetDistance(creature) < 200)
-                    near = true;
+                    participantNearby = true;
 
-            if (!near && !creature->IsInCombat() && creature->GetHealth() == creature->GetMaxHealth())
+            if (!participantNearby && !creature->IsInCombat() && creature->GetHealth() == creature->GetMaxHealth())
             {
                 actor.Life = Expedition::ActorLife::Unloaded;
                 ForgetOwnedCreature(actor.Guid, session.InstanceId);

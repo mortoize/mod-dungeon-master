@@ -116,7 +116,7 @@ std::vector<uint32_t> BossTemplateOrder(std::vector<uint32_t> eligible, uint32_t
         return {};
 
     std::sort(eligible.begin(), eligible.end());
-    eligible.erase(std::remove(eligible.begin(), eligible.end(), 0), eligible.end());
+    eligible.erase(std::remove(eligible.begin(), eligible.end(), uint32_t{0}), eligible.end());
     eligible.erase(std::unique(eligible.begin(), eligible.end()), eligible.end());
     auto initial = std::lower_bound(eligible.begin(), eligible.end(), initialEntry);
     if (initial == eligible.end() || *initial != initialEntry)
