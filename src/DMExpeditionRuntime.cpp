@@ -168,7 +168,17 @@ void LoadExpeditionSettings()
         "DungeonMaster.Scaling.BaseArmorMultiplier", scaling.BaseArmorMultiplier, false);
     scaling.ExpansionTransitionLevels = scalingByte("ExpansionTransitionLevels", scaling.ExpansionTransitionLevels);
     scaling.CanonicalUnitClass = scalingByte("CanonicalUnitClass", scaling.CanonicalUnitClass);
-    scaling.BossLevelOffset = scalingByte("BossLevelOffset", scaling.BossLevelOffset);
+    int32 legacyOffset = sConfigMgr->GetOption<int32>("DungeonMaster.Scaling.BossLevelOffset", -1, false);
+    if (legacyOffset >= 0)
+    {
+        LOG_WARN("module", "DungeonMaster: BossLevelOffset is deprecated; use BossLevelOffset.Normal/Heroic/Mythic");
+        scaling.BossLevelOffsets.fill(uint8(std::min(legacyOffset, 255)));
+    }
+    for (uint32 i = 0; i < scaling.BossLevelOffsets.size(); ++i)
+    {
+        std::string key = std::string("BossLevelOffset.") + scalingTiers[i];
+        scaling.BossLevelOffsets[i] = scalingByte(key.c_str(), scaling.BossLevelOffsets[i]);
+    }
     scaling.PreventCombatUpgrades = sConfigMgr->GetOption<bool>(
         "DungeonMaster.Scaling.PreventCombatUpgrades", true, false);
     scaling.EnvironmentGearExponent = sConfigMgr->GetOption<float>(

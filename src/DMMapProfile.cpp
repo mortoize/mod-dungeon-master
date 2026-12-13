@@ -1,6 +1,5 @@
 /* mod-dungeon-master — source-backed maps and geometry, AGPL v3 */
 #include "DMMapProfile.h"
-
 #include "DMExpeditionPolicy.h"
 
 #include <algorithm>
@@ -173,7 +172,7 @@ std::optional<bool> EnvironmentDirector::GateOpen(uint32_t entry) const
     return found ? std::optional<bool>(open) : std::nullopt;
 }
 
-InteractionResult EnvironmentDirector::UseObject(uint32_t entry, bool hasRequiredItem, bool inCombat)
+InteractionResult EnvironmentDirector::CheckObject(uint32_t entry, bool hasRequiredItem, bool inCombat) const
 {
     auto found = std::find_if(_profile.Interactions.begin(), _profile.Interactions.end(),
         [entry](InteractionRule const& rule) { return rule.ObjectEntry == entry; });
@@ -217,9 +216,18 @@ InteractionResult EnvironmentDirector::UseObject(uint32_t entry, bool hasRequire
     result.EventId = entry;
     result.WaveEntry = found->WaveEntry;
     result.WaveSize = found->WaveSize;
+    return result;
+}
+
+InteractionResult EnvironmentDirector::UseObject(uint32_t entry, bool hasRequiredItem, bool inCombat)
+{
+    auto result = CheckObject(entry, hasRequiredItem, inCombat);
+    if (!result.Changed)
+        return result;
+
     _interactions.insert(entry);
-    if (found->WaveSize)
-        _waves[entry] = found->WaveSize;
+    if (result.WaveSize)
+        _waves[entry] = result.WaveSize;
 
     return result;
 }
@@ -263,6 +271,10 @@ void EnvironmentDirector::Reset()
 
 std::string CombatActorRejection(CombatActorFacts const& facts)
 {
+    // Quest utility robot ED-210 has ordinary ground/model flags and no VehicleId in the world data.
+    if (facts.Entry == 25831)
+        return "quest utility robot";
+
     if (!facts.Entry || !facts.HasUsableModel)
         return "missing usable combat model";
 
@@ -292,9 +304,12 @@ std::string CombatActorRejection(CombatActorFacts const& facts)
     name = ' ' + name + ' ';
     for (char const* token : {" target ", " dummy ", " archery ", " practice ", " trigger ", " bunny ",
         " invisible ", " debug ", " test ", " helper ", " controller ", " stalker ", " zeppelin ",
-        " airship ", " airplane ", " flying machine ", " helicopter ", " gyrocopter ", " quest credit "})
+        " airship ", " airplane ", " flying machine ", " helicopter ", " gyrocopter ", " quest credit ",
+        " bot ", " robot ", " rocket ", " turret ", " cannon ", " motorcycle ", " motocycle ", " chopper ",
+        " bomb ", " mine ", " bomber ", " racer ", " drag car ", " steam tank ", " mechano tank ",
+        " fighter plane ", " alarm system ", " rig hauler "})
         if (name.find(token) != std::string::npos)
-            return "target, aircraft or script-helper model";
+            return "target, vehicle, device or script-helper model";
 
     return {};
 }

@@ -22,6 +22,46 @@ EncounterAnchor const& Anchor(uint32_t mapId, uint32_t entry)
     throw std::out_of_range("Missing test arena");
 }
 
+TEST(DMEnvironmentDirector, DeadminesBreachUsesAlternativeStateOnlyForTheIroncladDoor)
+{
+    auto complete = [](uint32_t) { return false; };
+    EXPECT_EQ(SpecialDeviceState(36, 16397, false, complete, false), DeviceState::Ready);
+    EXPECT_EQ(SpecialDeviceState(36, 16397, true, complete, false), DeviceState::Alternative);
+    EXPECT_FALSE(SpecialDeviceState(36, 16398, true, complete, false));
+    EXPECT_FALSE(SpecialDeviceState(33, 16397, true, complete, false));
+}
+
+TEST(DMEnvironmentDirector, CannonPreviewAndRejectedUsesNeverSpendOrCompleteTheEvent)
+{
+    auto profile = FindMapProfile(36);
+    ASSERT_NE(profile, nullptr);
+    bool guardianDone = false;
+    EnvironmentDirector director(*profile, profile->Layouts.front(), [&](uint32_t)
+        { return guardianDone ? EncounterStatus::Done : EncounterStatus::NotStarted; });
+    EXPECT_FALSE(director.UseObject(16398, true).Allowed);
+    EXPECT_FALSE(director.InteractionComplete(16398));
+    guardianDone = true;
+    EXPECT_FALSE(director.UseObject(16398, false).Allowed);
+    EXPECT_FALSE(director.UseObject(16398, true, true).Allowed);
+    auto preview = director.CheckObject(16398, true);
+    EXPECT_TRUE(preview.Changed);
+    EXPECT_EQ(preview.ConsumeItem, 5397u);
+    EXPECT_FALSE(director.InteractionComplete(16398));
+    EXPECT_FALSE(director.GateOpen(16397).value());
+    auto first = director.UseObject(16398, true);
+    EXPECT_TRUE(first.Changed);
+    EXPECT_EQ(first.ConsumeItem, 5397u);
+    EXPECT_TRUE(director.GateOpen(16397).value());
+    auto repeated = director.UseObject(16398, true);
+    EXPECT_TRUE(repeated.Allowed);
+    EXPECT_FALSE(repeated.Changed);
+    EXPECT_EQ(repeated.ConsumeItem, 0u);
+    EXPECT_FALSE(director.CheckObject(16398, true).Changed);
+    EnvironmentDirector nextRun(*profile, profile->Layouts.front(), [](uint32_t) { return EncounterStatus::Done; });
+    EXPECT_FALSE(nextRun.InteractionComplete(16398));
+    EXPECT_TRUE(nextRun.UseObject(16398, true).Changed);
+}
+
 TEST(DMEnvironmentDirector, GundrakUsesAlternativeStatueCollisionStatesAndRetainsOnlyCollisionAI)
 {
     std::set<uint32_t> used;
@@ -356,6 +396,36 @@ TEST(DMMapProfile, TargetsAircraftAndFlightOnlyActorsAreExcludedButGroundCombatT
     EXPECT_FALSE(CombatActorRejection(facts).empty());
     facts.VehicleId = 0;
     facts.EnvironmentHelper = true;
+    EXPECT_FALSE(CombatActorRejection(facts).empty());
+}
+
+TEST(DMMapProfile, StaticDevicesAreExcludedWithoutBanningCombatMachinesOrNameSubstrings)
+{
+    CombatActorFacts facts;
+    facts.Entry = 23278;
+    facts.CreatureType = 9;
+    facts.GroundMovement = true;
+    facts.HasUsableModel = true;
+    for (char const* name : {"Portable Fel Cannon", "Legion Prototype Cannon 2", "Wintergrasp Fighter Plane",
+        "Irradiated Mechano-Tank", "Goblin Drag Car", "Alarm-o-Bot", "Rocket Turret", "Proximity Mine",
+        "Motorcycle", "Motocycle", "Walking Bomb", "Rig Hauler AC-9"})
+    {
+        facts.Name = name;
+        EXPECT_FALSE(CombatActorRejection(facts).empty()) << name;
+    }
+    for (char const* name : {"Clockwork Warrior", "Harvest Golem", "Venture Co. Shredder", "Miner Johnson",
+        "Ebon Watcher", "Robotron Defender"})
+    {
+        facts.Name = name;
+        EXPECT_TRUE(CombatActorRejection(facts).empty()) << name;
+    }
+    facts.Entry = 25831;
+    EXPECT_FALSE(CombatActorRejection(facts).empty());
+    facts.Entry = 1;
+    facts.Invulnerable = true;
+    EXPECT_FALSE(CombatActorRejection(facts).empty());
+    facts.Invulnerable = false;
+    facts.Attackable = false;
     EXPECT_FALSE(CombatActorRejection(facts).empty());
 }
 
