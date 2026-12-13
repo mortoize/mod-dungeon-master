@@ -288,3 +288,30 @@ See [combat, pursuit and level-relative equipment](docs/COMBAT_SCALING.md) for t
 reachable-instance pursuit, shared level/gear scaling, configurable low-level Heroic/Mythic gates and deployment
 configuration notes. Formula version3 requires the companion Playerbot core read-only loot inspection and socket veto
 APIs; no PR or automatic production deployment is part of this source change.
+
+### Generated combat and Deadmines utilities
+
+Generated enemies reject vehicles, static weapons, mines, bombs and quest utility robots even when their
+native template has no vehicle ID. Legitimate ground combat machines remain available. All spawn sources
+and final actor preparation share this check.
+
+Boss levels use the highest enrolled participant (playerbots included), with defaults of +3 Normal,
++4 Heroic and +5 Mythic. Configure `DungeonMaster.Scaling.BossLevelOffset.Normal`, `.Heroic` and `.Mythic`
+(range 0–5). The deprecated unsuffixed key supplies a common fallback when present; explicit tier keys win.
+The player/gear/loot reference stays within 1–80. Boss 84/85 stats continue the validated level 80–83 Wrath
+curve geometrically instead of reading placeholder HP/armor rows. These actual levels also affect hit tables.
+
+Default damage difficulty factors are 1/2/3 (Normal/Heroic/Mythic); the durability gear factor caps at 3.
+Solo and per-hit protection settings remain separate. Existing configuration overrides still apply.
+
+In generated Deadmines, the powder chest supplies one powder to a participant without one until the cannon
+is fired. It remains available for a lost item's replacement. The cannon requires its preceding guardian;
+a successful direct click spends one powder, while item 5397/spell 6250 lets the core spend its cast item.
+After the native 500 ms animation delay, the Iron Clad Door stays in its breached alternative state.
+Repeated casts are rejected before consuming an item. Every new run starts with its own utility state.
+Native Deadmines keeps its original SmartAI behavior. Deploy the companion core `spell_script_names`
+binding for `spell_dm_fire_cannon` together with this module.
+
+`.dm inspect <run>` includes actual boss level, armor, attack period and pursuit diagnostics.
+With `DungeonMaster.Debug = 1`, final damage is sampled at most once per actor every 5 seconds, showing
+both the generated weapon budget and damage after armor/resists and before/after the safety cap.

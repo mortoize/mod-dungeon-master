@@ -51,7 +51,7 @@ struct ScalingSettings
     float HealthMinimum = .75f;
     float HealthMaximum = 4;
     float DamageMinimum = .90f;
-    float DamageMaximum = 1.8f;
+    float DamageMaximum = 3;
     float ItemLevelHealthGrowth = 1.20f;
     float ItemLevelDamageGrowth = 1.08f;
     std::array<float, 10> ItemLevelReferences{5, 14, 23, 33, 43, 53, 70, 115, 160, 200};
@@ -73,7 +73,7 @@ struct ScalingSettings
     std::array<float, 3> ActorHitPercent{.20f, .30f, .40f};
     uint8_t ExpansionTransitionLevels = 5;
     uint8_t CanonicalUnitClass = 1;
-    uint8_t BossLevelOffset = 0;
+    std::array<uint8_t, 3> BossLevelOffsets{3, 4, 5};
     bool PreventCombatUpgrades = true;
     float EnvironmentGearExponent = .25f;
     float EnvironmentFloorExponent = .20f;

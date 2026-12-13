@@ -46,7 +46,7 @@ bool ValidateScalingSettings(ScalingSettings const& settings)
         || !settings.ExpansionTransitionLevels || settings.ExpansionTransitionLevels > 10
         || (settings.CanonicalUnitClass != 1 && settings.CanonicalUnitClass != 2
             && settings.CanonicalUnitClass != 4 && settings.CanonicalUnitClass != 8)
-        || settings.BossLevelOffset > 3 || !InRange(settings.EnvironmentGearExponent, 0, 2)
+        || !InRange(settings.EnvironmentGearExponent, 0, 2)
         || !InRange(settings.EnvironmentFloorExponent, 0, 2)
         || !InRange(settings.EnvironmentMaximumMultiplier, 1, 10)
         || !InRange(settings.EnvironmentLevelExponent, .1f, 4)
@@ -67,7 +67,7 @@ bool ValidateScalingSettings(ScalingSettings const& settings)
     }
     for (uint8_t mode = 0; mode < 3; ++mode)
         if (!InRange(settings.ModeHealth[mode], .1f, 100) || !InRange(settings.ModeDamage[mode], .1f, 20)
-            || !InRange(settings.EnvironmentTier[mode], .1f, 5)
+            || settings.BossLevelOffsets[mode] > 5 || !InRange(settings.EnvironmentTier[mode], .1f, 5)
             || !InRange(settings.ActorHitPercent[mode], .01f, 1))
             return false;
 

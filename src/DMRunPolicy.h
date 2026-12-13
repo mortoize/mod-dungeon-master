@@ -3,8 +3,8 @@
 #define DM_RUN_POLICY_H
 
 #include "DMExpeditionPolicy.h"
-#include "DMPursuitPolicy.h"
 #include "DMGearPolicy.h"
+#include "DMPursuitPolicy.h"
 
 #include <cstdint>
 #include <deque>
@@ -73,6 +73,9 @@ struct ActorBudget
 };
 ActorBaseStats TargetLevelBaseStats(uint8_t level, std::array<float, 3> const& health,
     std::array<float, 3> const& damage, float attackPower, uint32_t armor, uint8_t transitionLevels);
+uint8_t GeneratedActorLevel(uint8_t referenceLevel, uint8_t maximumParticipantLevel,
+    Tier tier, bool boss, ScalingSettings const& settings);
+ActorBaseStats ExtendBossBaseStats(uint8_t level, ActorBaseStats const& at80, ActorBaseStats const& at83);
 ActorBudget BuildActorBudget(uint8_t level, ActorBaseStats const& base, float healthFactor,
     float damageFactor, float armorFactor = 1);
 std::vector<uint32_t> BossTemplateOrder(std::vector<uint32_t> eligible, uint32_t initialEntry,

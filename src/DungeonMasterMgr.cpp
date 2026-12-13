@@ -1387,7 +1387,8 @@ void DungeonMasterMgr::PopulateDungeon(Session* session, InstanceMap* map)
 bool DungeonMasterMgr::ConfigureActorBudget(Session const& session, SpawnedCreature& actor) const
 {
     auto prototype = sObjectMgr->GetCreatureTemplate(actor.Entry);
-    if (!prototype)
+    if (!prototype || !HasUsableGeneratedModel(actor.Entry) || !std::isfinite(prototype->DamageModifier)
+        || prototype->DamageModifier <= 0)
         return false;
 
     float hp = actor.IsBoss ? session.Rules.BossHealthMultiplier
@@ -1409,12 +1410,17 @@ bool DungeonMasterMgr::ConfigureActorBudget(Session const& session, SpawnedCreat
         damage *= damageAffix;
         armor *= sRoguelikeMgr->GetTierArmorMultiplier(session.RoguelikeRunId);
     }
-    actor.Level = std::min<uint8>(83, session.EffectiveLevel
-        + (actor.IsBoss ? session.Rules.Scaling.BossLevelOffset : 0));
-    Expedition::ActorBaseStats base;
-    if (auto stats = GetBaseStatsForLevel(session.Rules.Scaling.CanonicalUnitClass, actor.Level))
-        base = Expedition::TargetLevelBaseStats(actor.Level, stats->ExpansionHealth, stats->ExpansionDamage,
-            float(stats->AttackPower), stats->BaseArmor, session.Rules.Scaling.ExpansionTransitionLevels);
+    actor.Level = Expedition::GeneratedActorLevel(session.EffectiveLevel, session.RunSnapshot.MaximumLevel,
+        session.RunProfile.Difficulty, actor.IsBoss, session.Rules.Scaling);
+    auto baseAt = [&](uint8 level)
+    {
+        auto stats = GetBaseStatsForLevel(session.Rules.Scaling.CanonicalUnitClass, level);
+        return stats ? Expedition::TargetLevelBaseStats(level, stats->ExpansionHealth, stats->ExpansionDamage,
+            float(stats->AttackPower), stats->BaseArmor, session.Rules.Scaling.ExpansionTransitionLevels)
+            : Expedition::ActorBaseStats{};
+    };
+    auto base = actor.Level > 83 ? Expedition::ExtendBossBaseStats(actor.Level, baseAt(80), baseAt(83))
+        : baseAt(actor.Level);
 
     if (!base.Available)
         return false;
@@ -3798,7 +3804,23 @@ uint32 DungeonMasterMgr::LimitSessionDamage(Unit* target, Unit* attacker, uint32
         uint32 tier = std::min(2u, uint32(session->RunProfile.Difficulty));
         float cap = target->IsPlayer() ? session->Rules.Scaling.ActorHitPercent[tier]
             : std::min(session->Rules.Scaling.PetHitPercent, session->Rules.Scaling.ActorHitPercent[tier]);
-        return Expedition::LimitActorHit(damage, target->GetMaxHealth(), cap, finalDamage);
+        uint32 limited = Expedition::LimitActorHit(damage, target->GetMaxHealth(), cap, finalDamage);
+        if (finalDamage && sDMConfig->IsDebugEnabled() && attacker->IsCreature())
+        {
+            auto actor = std::find_if(session->SpawnedCreatures.begin(), session->SpawnedCreatures.end(),
+                [attacker](auto const& value) { return value.Guid == attacker->GetGUID(); });
+            uint64 now = GetTimeMS().count();
+            if (actor != session->SpawnedCreatures.end() && now >= actor->NextDamageTrace)
+            {
+                actor->NextDamageTrace = now + 5000;
+                LOG_INFO("module", "DungeonMaster combat: run={} entry={} tier={} level={} attackMs={} "
+                    "budget={:.1f}-{:.1f} mitigated={} applied={} targetHP={} targetArmor={}",
+                    session->RunId, actor->Entry, tier, actor->Level, attacker->GetAttackTime(BASE_ATTACK),
+                    actor->DamageMinimum, actor->DamageMaximum, damage, limited,
+                    target->GetMaxHealth(), target->GetArmor());
+            }
+        }
+        return limited;
     }
     if (attacker && attacker->GetCharmerOrOwnerPlayerOrPlayerItself())
         return damage;

@@ -45,11 +45,51 @@ ActorBaseStats TargetLevelBaseStats(uint8_t level, std::array<float, 3> const& h
     return result;
 }
 
+uint8_t GeneratedActorLevel(uint8_t referenceLevel, uint8_t maximumParticipantLevel,
+    Tier tier, bool boss, ScalingSettings const& settings)
+{
+    if (!referenceLevel || referenceLevel > 80 || maximumParticipantLevel > 80
+        || uint32_t(tier) >= settings.BossLevelOffsets.size() || !ValidateScalingSettings(settings))
+        return 0;
+
+    uint32_t level = boss ? std::max(referenceLevel, maximumParticipantLevel) : referenceLevel;
+    return uint8_t(level + (boss ? settings.BossLevelOffsets[uint32_t(tier)] : 0));
+}
+
+ActorBaseStats ExtendBossBaseStats(uint8_t level, ActorBaseStats const& at80, ActorBaseStats const& at83)
+{
+    ActorBaseStats result;
+    if (level < 84 || level > 85 || !at80.Available || !at83.Available)
+        return result;
+
+    auto extend = [level](float low, float high)
+    {
+        if (!std::isfinite(low) || !std::isfinite(high) || low <= 1 || high < low)
+            return 0.0f;
+
+        return high * std::pow(high / low, float(level - 83) / 3);
+    };
+    // Continue the measured 80-to-83 Wrath curve; native 84/85 rows contain placeholder HP/armor.
+    result.Health = extend(at80.Health, at83.Health);
+    result.Damage = extend(at80.Damage, at83.Damage);
+    result.AttackPower = extend(at80.AttackPower, at83.AttackPower);
+    float armor = extend(float(at80.Armor), float(at83.Armor));
+    result.Available = std::isfinite(result.Health) && result.Health > 1
+        && std::isfinite(result.Damage) && result.Damage > 0
+        && std::isfinite(result.AttackPower) && result.AttackPower > 0
+        && std::isfinite(armor) && armor > 1 && armor < float(UINT32_MAX);
+    if (result.Available)
+        result.Armor = uint32_t(armor);
+
+    return result;
+}
+
 ActorBudget BuildActorBudget(uint8_t level, ActorBaseStats const& base, float healthFactor,
     float damageFactor, float armorFactor)
 {
     ActorBudget result;
-    if (!level || level > 83 || !std::isfinite(healthFactor) || healthFactor <= 0
+    if (!level || level > 85 || (level > 83 && !base.Available)
+        || !std::isfinite(healthFactor) || healthFactor <= 0
         || !std::isfinite(damageFactor) || damageFactor <= 0 || !std::isfinite(armorFactor) || armorFactor < 0)
         return result;
 

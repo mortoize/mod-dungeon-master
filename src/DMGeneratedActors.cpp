@@ -29,6 +29,7 @@
 #include "ScriptedCreature.h"
 #include "SpellInfo.h"
 #include "SpellMgr.h"
+#include "SpellScript.h"
 #include "TemporarySummon.h"
 #include "World.h"
 
@@ -144,6 +145,13 @@ public:
             return;
 
         auto policy = _environment->ObjectPolicy(object->GetEntry(), object->GetGoType());
+        if (instance->GetId() == 36 && (object->GetEntry() == 17155 || object->GetEntry() == 16398))
+        {
+            // These utility objects live for this generated run, independent of the native daily respawn.
+            object->SetRespawnTime(0);
+            object->SetLootState(GO_READY);
+            object->RemoveGameObjectFlag(GO_FLAG_IN_USE | GO_FLAG_NOT_SELECTABLE);
+        }
         if (policy == Expedition::EnvironmentObject::Interaction)
             object->RemoveGameObjectFlag(GO_FLAG_NOT_SELECTABLE);
 
@@ -174,7 +182,17 @@ public:
     {
         return _environment && _environment->EncounterAvailable(encounter);
     }
-    bool UseObject(Player* player, GameObject* object)
+    bool CanFireCannon(Player* player, GameObject* object) const
+    {
+        if (!_environment || !player || !object || instance->GetId() != 36 || object->GetEntry() != 16398
+            || !player->IsAlive() || player->IsBeingTeleported() || _cannonFiring)
+            return false;
+
+        auto result = _environment->CheckObject(16398, player->HasItemCount(5397),
+            player->IsInCombat() || IsEncounterInProgress());
+        return result.Allowed && result.Changed;
+    }
+    bool UseObject(Player* player, GameObject* object, bool castConsumesItem = false)
     {
         if (!_environment || !player || !object)
             return true;
@@ -183,6 +201,14 @@ public:
         if (policy == Expedition::EnvironmentObject::BlockReward)
             return true;
 
+        if (instance->GetId() == 36 && object->GetEntry() == 17155)
+        {
+            // Replacements prevent a lost item/carrier from blocking the run; the chest never despawns.
+            if (player->IsAlive() && !_environment->InteractionComplete(16398) && !player->HasItemCount(5397))
+                player->AddItem(5397, 1);
+
+            return true;
+        }
         if (policy == Expedition::EnvironmentObject::Gate)
             return !player->IsAlive() || player->IsBeingTeleported()
                 || !Expedition::AllowsNativePortalUse(instance->GetId(), object->GetEntry(),
@@ -191,6 +217,9 @@ public:
 
         if (policy != Expedition::EnvironmentObject::Interaction)
             return false;
+
+        if (!player->IsAlive() || player->IsBeingTeleported())
+            return true;
 
         if (instance->GetId() == 129 && object->GetEntry() == 148917)
         {
@@ -224,9 +253,28 @@ public:
         if (!result.Allowed || !result.Changed)
             return true;
 
-        if (result.ConsumeItem)
+        // An item spell owns its cast item until Spell::TakeCastItem. Deleting it here leaves a dangling pointer.
+        if (result.ConsumeItem && !castConsumesItem)
             player->DestroyItemCount(result.ConsumeItem, 1, true);
 
+        if (instance->GetId() == 36 && object->GetEntry() == 16398)
+        {
+            _cannonFiring = true;
+            object->SendCustomAnim(0);
+            Session* session = sDungeonMasterMgr->GetSessionByInstance(instance->GetInstanceId());
+            uint64 runId = session ? session->RunId : 0;
+            // Native world.smart_scripts(1639800): breach the door 500ms after the cannon animation.
+            scheduler.Schedule(500ms, [this, runId](TaskContext)
+            {
+                Session* current = sDungeonMasterMgr->GetSessionByInstance(instance->GetInstanceId());
+                if (!current || current->RunId != runId)
+                    return;
+
+                _cannonFiring = false;
+                RefreshGates();
+            });
+            return true;
+        }
         object->SetGoState(GO_STATE_ACTIVE);
         ArmGundrakBridge();
         Session* session = sDungeonMasterMgr->GetSessionByInstance(instance->GetInstanceId());
@@ -385,6 +433,9 @@ private:
     {
         if (auto open = _environment->GateOpen(object->GetEntry()))
         {
+            if (instance->GetId() == 36 && object->GetEntry() == 16397 && _cannonFiring)
+                open = false;
+
             auto special = Expedition::SpecialDeviceState(instance->GetId(), object->GetEntry(), *open,
                 [this](uint32 entry) { return _environment->InteractionComplete(entry); }, _gundrakLowered);
             if (special)
@@ -563,6 +614,7 @@ private:
     bool _leaseArmed = false;
     bool _gundrakArmed = false;
     bool _gundrakLowered = false;
+    bool _cannonFiring = false;
 };
 
 class ExpeditionMapScript : public AllMapScript
@@ -621,6 +673,45 @@ public:
 
         auto script = dynamic_cast<ExpeditionInstanceScript*>(object->GetInstanceScript());
         return script ? script->UseObject(player, object) : true;
+    }
+};
+
+// The native item still casts 6250; only its generated-Deadmines effect is directed by this instance.
+class spell_dm_fire_cannon : public SpellScript
+{
+    PrepareSpellScript(spell_dm_fire_cannon);
+
+    ExpeditionInstanceScript* GeneratedInstance()
+    {
+        auto caster = GetCaster();
+        return caster && caster->GetMapId() == 36 && IsExpeditionInstance(caster->GetInstanceId())
+            ? dynamic_cast<ExpeditionInstanceScript*>(caster->GetInstanceScript()) : nullptr;
+    }
+    SpellCastResult CheckCast()
+    {
+        auto script = GeneratedInstance();
+        if (!script)
+        {
+            auto caster = GetCaster();
+            return caster && caster->GetMapId() == 36 && IsExpeditionInstance(caster->GetInstanceId())
+                ? SPELL_FAILED_NOT_READY : SPELL_CAST_OK;
+        }
+        // CheckCast runs again immediately before effects: concurrent casts cannot spend a second powder.
+        return script->CanFireCannon(GetCaster()->ToPlayer(), GetExplTargetGObj())
+            ? SPELL_CAST_OK : SPELL_FAILED_NOT_READY;
+    }
+    void Fire(SpellEffIndex effect)
+    {
+        if (auto script = GeneratedInstance())
+        {
+            PreventHitDefaultEffect(effect);
+            script->UseObject(GetCaster()->ToPlayer(), GetHitGObj(), true);
+        }
+    }
+    void Register() override
+    {
+        OnCheckCast += SpellCheckCastFn(spell_dm_fire_cannon::CheckCast);
+        OnEffectHitTarget += SpellEffectFn(spell_dm_fire_cannon::Fire, EFFECT_0, SPELL_EFFECT_OPEN_LOCK);
     }
 };
 
@@ -712,8 +803,12 @@ bool HasUsableGeneratedModel(uint32 entry)
     facts.Name = prototype->Name;
     facts.CreatureType = prototype->type;
     facts.VehicleId = prototype->VehicleId;
-    facts.GroundMovement = prototype->Movement.IsGroundAllowed() && !prototype->Movement.IsRooted();
+    facts.GroundMovement = prototype->Movement.IsGroundAllowed() && !prototype->Movement.IsRooted()
+        && !(prototype->unit_flags & UNIT_FLAG_DISABLE_MOVE);
     facts.FlightMovement = prototype->Movement.IsFlightAllowed();
+    facts.Hover = prototype->Movement.Ground == CreatureGroundMovementType::Hover;
+    facts.Invulnerable = (prototype->unit_flags & (UNIT_FLAG_IMMUNE_TO_PC | UNIT_FLAG_IMMUNE_TO_NPC))
+        == (UNIT_FLAG_IMMUNE_TO_PC | UNIT_FLAG_IMMUNE_TO_NPC);
     facts.HasUsableModel = !UsableModels(entry).empty();
     facts.Attackable = !(prototype->unit_flags & (UNIT_FLAG_NON_ATTACKABLE | UNIT_FLAG_NOT_SELECTABLE));
     facts.ScriptOnlyHelper = prototype->HasFlagsExtra(CREATURE_FLAG_EXTRA_TRIGGER);
@@ -1087,5 +1182,6 @@ void RegisterExpeditionRuntimeScripts()
     new ExpeditionMapScript();
     new ExpeditionCreatureScript();
     new ExpeditionGameObjectScript();
+    RegisterSpellScript(spell_dm_fire_cannon);
 }
 }
