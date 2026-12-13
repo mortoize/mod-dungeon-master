@@ -2,6 +2,7 @@
 #include "DMExpeditionPolicy.h"
 #include "DMRunPolicy.h"
 
+#include <cmath>
 #include <gtest/gtest.h>
 #include <limits>
 
@@ -426,4 +427,47 @@ TEST(DMScalingPolicy, TierDamageUsesDurabilityBudgetOnceAndPreservesSoloAndHitCa
     EXPECT_TRUE(context.Valid);
     EXPECT_EQ(context.Level, 80);
     EXPECT_FLOAT_EQ(context.ReferenceItemLevel, 200);
+}
+
+TEST(DMScalingPolicy, AverageItemLevelAndParticipantCountDriveIndependentCombatBudgets)
+{
+    auto profile = DefaultProfile(Mode::Party, Tier::Heroic);
+    profile.Scaling.Curve = GearCurve::ItemLevel;
+    profile.Scaling.ItemLevelHealthGrowth = 1.20f;
+    profile.Scaling.ItemLevelDamageGrowth = 1.20f;
+    auto group = ReadyGroup();
+    EXPECT_NEAR(HealthMultiplier(profile, group), 3.1f, .0001f);
+    EXPECT_NEAR(DamageMultiplier(profile, group), 2.8f, .0001f);
+    group.AverageItemLevel = 226;
+    EXPECT_NEAR(HealthMultiplier(profile, group), 4.464f, .0001f);
+    EXPECT_NEAR(DamageMultiplier(profile, group), 4.032f, .0001f);
+    group.Participants = 2;
+    EXPECT_NEAR(HealthMultiplier(profile, group), 4.464f * std::pow(.4f, .85f), .0001f);
+    EXPECT_NEAR(DamageMultiplier(profile, group), 4.032f * std::pow(.4f, .30f), .0001f);
+    group.Participants = 1;
+    EXPECT_NEAR(HealthMultiplier(profile, group), .3348f, .0001f);
+    EXPECT_NEAR(DamageMultiplier(profile, group), .72f, .0001f);
+    group.Participants = 5;
+    group.AverageItemLevel = 277;
+    EXPECT_NEAR(DamageGearMultiplier(profile, group), 2.9445f, .001f);
+    group.AverageItemLevel = 400;
+    EXPECT_FLOAT_EQ(HealthGearMultiplier(profile, group), 4);
+    EXPECT_FLOAT_EQ(DamageGearMultiplier(profile, group), 3);
+}
+
+TEST(DMScalingPolicy, EqualMeanItemLevelHasEqualBudgetsRegardlessOfDistributionOrPowerScores)
+{
+    auto profile = DefaultProfile(Mode::Party, Tier::Heroic);
+    profile.Scaling.Curve = GearCurve::ItemLevel;
+    profile.Scaling.ItemLevelDamageGrowth = 1.20f;
+    auto mixed = Summarize({{80, 200}, {80, 277}});
+    auto balanced = Summarize({{80, 226}, {80, 251}});
+    mixed.OffensivePower = 10;
+    mixed.DurabilityPower = 20;
+    balanced.OffensivePower = 1;
+    balanced.DurabilityPower = 1;
+    EXPECT_FLOAT_EQ(mixed.AverageItemLevel, 238.5f);
+    EXPECT_FLOAT_EQ(balanced.AverageItemLevel, 238.5f);
+    EXPECT_FLOAT_EQ(HealthMultiplier(profile, mixed), HealthMultiplier(profile, balanced));
+    EXPECT_FLOAT_EQ(DamageMultiplier(profile, mixed), DamageMultiplier(profile, balanced));
 }
