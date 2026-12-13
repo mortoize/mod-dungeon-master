@@ -609,7 +609,6 @@ Session* DungeonMasterMgr::CreateExpedition(Player* leader, Expedition::Mode mod
     if (!error.empty())
         return nullptr;
 
-    Group* group = leader->GetGroup();
     for (Player* player : players)
         if (GetSessionByPlayer(player->GetGUID()) || IsOnCooldown(player->GetGUID())
             || sRoguelikeMgr->IsPlayerInRun(player->GetGUID()))
