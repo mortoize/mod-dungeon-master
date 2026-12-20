@@ -1,8 +1,10 @@
 /* mod-dungeon-master — Durable personal reward delivery, AGPL v3 */
+#include "DMRewardService.h"
+#include "CharacterAdmissionMgr.h"
+#include "CharacterCache.h"
 #include "Chat.h"
 #include "Config.h"
 #include "DMRewardDatabase.h"
-#include "DMRewardService.h"
 #include "DMTypes.h"
 #include "DatabaseEnv.h"
 #include "DungeonMasterMgr.h"
@@ -14,7 +16,6 @@
 #include "ObjectMgr.h"
 #include "Player.h"
 #include "StringFormat.h"
-
 #include <atomic>
 #include <deque>
 #include <map>
@@ -225,9 +226,27 @@ void StageEncounter(EncounterRequest const& request, bool synchronous = false)
 }
 void InitializeRewardService()
 {
+    CharacterAdmissionMgr::Instance().RegisterCheck("dungeon-rewards.persistence",
+                                                    [](uint32 guid)
+                                                    {
+                                                        std::lock_guard<std::mutex> guard(RewardMutex);
+                                                        if (!Ready)
+                                                            return Acore::AdmissionFailure::Saving;
+                                                        for (auto const& [key, request] : QueuedEarnings)
+                                                            if (request.Guid == guid)
+                                                                return Acore::AdmissionFailure::Saving;
+                                                        for (auto const& [key, request] : QueuedEncounters)
+                                                            for (auto const& earning : request.Earnings)
+                                                                if (earning.Guid == guid)
+                                                                    return Acore::AdmissionFailure::Saving;
+                                                        for (auto const& key : InFlight)
+                                                            if (std::get<2>(key) == guid)
+                                                                return Acore::AdmissionFailure::Saving;
+                                                        return Acore::AdmissionFailure::None;
+                                                    });
     bool schema = true;
     for (char const* table : {"dm_reward_claims", "dm_runs", "dm_run_participants", "dm_run_encounters",
-        "dm_run_results", "dm_run_actor_plans", "dm_cooldowns", "dm_reward_budgets"})
+                              "dm_run_results", "dm_run_actor_plans", "dm_cooldowns", "dm_reward_budgets"})
         schema = bool(CharacterDatabase.Query("SHOW TABLES LIKE '{}'", table)) && schema;
     if (!schema)
     {
@@ -513,17 +532,36 @@ void UpdateRewardService(uint32 diff)
             if (InFlight.count(key))
                 continue;
 
+            auto admission = std::make_shared<std::vector<CharacterAdmissionMgr::Ticket>>();
+            auto& manager = CharacterAdmissionMgr::Instance();
+            if (manager.IsActive())
+            {
+                uint32 const account =
+                    sCharacterCache->GetCharacterAccountIdByGuid(ObjectGuid::Create<HighGuid::Player>(guid));
+                auto character = manager.BeginLoad(guid, account);
+                auto capacity = account ? manager.BeginAccountChange(account) : nullptr;
+                if (!character || !capacity)
+                {
+                    Retry(key, "receiver has a coordinated offline operation");
+                    continue;
+                }
+                admission->push_back(std::move(character));
+                admission->push_back(std::move(capacity));
+            }
             ItemTemplate const* prototype = itemEntry && count ? sObjectMgr->GetItemTemplate(itemEntry) : nullptr;
-            if (itemEntry && count && (!prototype || !prototype->GetMaxStackSize()
-                || uint64(count) > uint64(prototype->GetMaxStackSize()) * MAX_MAIL_ITEMS))
+            if (itemEntry && count &&
+                (!prototype || !prototype->GetMaxStackSize() ||
+                 uint64(count) > uint64(prototype->GetMaxStackSize()) * MAX_MAIL_ITEMS))
             {
                 Retry(key, "invalid reward item or attachment count");
-                LOG_ERROR("module", "DungeonMaster: pending reward has invalid item/count {}:{} for run {}",
-                    itemEntry, count, run);
+                LOG_ERROR("module", "DungeonMaster: pending reward has invalid item/count {}:{} for run {}", itemEntry,
+                          count, run);
                 continue;
             }
             auto trans = CharacterDatabase.BeginTransaction();
-            MailDraft draft("Dungeon Master expedition reward",
+            trans->KeepAlive(admission);
+            MailDraft draft(
+                "Dungeon Master expedition reward",
                 "You earned this reward in your expedition. Leaving or reconnecting does not remove earned rewards.");
             std::vector<std::unique_ptr<Item>> items;
             uint32 remaining = count;
@@ -614,5 +652,6 @@ void ShutdownRewardService()
 
     Commits.clear();
     PendingQuery.reset();
+    CharacterAdmissionMgr::Instance().UnregisterCheck("dungeon-rewards.persistence");
 }
-}
+}  // namespace DungeonMaster
