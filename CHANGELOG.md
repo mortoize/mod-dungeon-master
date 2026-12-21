@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 2026.12.21-Mortoize-RC4 — 2026-12-21
 
 - Rebuild gear source/reference catalogs from complete spawn alternatives while preserving map, event, difficulty and loot filters.
 - Reject stale source assessments; preserve historical expedition gear high-water baselines.
