@@ -1,317 +1,55 @@
-> This fork adds **Random Expeditions**: independent Party / Raid 10 / Raid 25 modes and
-> Normal / Heroic / Mythic difficulties, configurable level/iLvl gates, bounded rewards, room-fit models,
-> generated boss AI and temporary teleport out/in. See [the current usage guide](docs/RANDOM_EXPEDITIONS.md).
->
-> The upstream documentation below describes the historical challenge/roguelike flows. The new expedition
-> menu rolls map and theme automatically. Original work: [trauntrow/mod-dungeon-master](https://github.com/trauntrow/mod-dungeon-master).
+<div align="center">
 
-# mod-dungeon-master
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/branding/logo-dark.png">
+  <img src="docs/branding/logo-light.png" alt="Mortoize Dungeon Master" width="720">
+</picture>
 
-A procedural dungeon challenge system for **AzerothCore** (WotLK 3.3.5a).
+# Dungeon Master
 
-Players talk to a Dungeon Master NPC, pick a difficulty, creature theme, and dungeon — then get teleported into a cleared instance repopulated with level-scaled themed enemies and a boss. Kill everything to earn rewards. Roguelike mode chains dungeons together with escalating difficulty, affixes, and stacking stat buffs until the party wipes.
+**Random Expeditions, generated dungeons and bounded rewards.**
 
-> ⚠️ **Early development** — expect bugs and rough edges. Bug reports welcome via Issues.
+[![WotLK](https://img.shields.io/badge/WotLK-3.3.5a-d7b56d)](docs/README.md)
+[![Release](https://img.shields.io/github/v/release/mortoize/mod-dungeon-master?include_prereleases&label=release)](https://github.com/mortoize/mod-dungeon-master/releases)
+[![Issues](https://img.shields.io/github/issues/mortoize/mod-dungeon-master)](https://github.com/mortoize/mod-dungeon-master/issues)
+[![Support](https://img.shields.io/badge/Buy_Me_a_Coffee-support-76b8e7)](https://buymeacoffee.com/mortoize)
 
----
+[Documentation](docs/README.md) · [Releases](https://github.com/mortoize/mod-dungeon-master/releases) · [Changelog](CHANGELOG.md) · [Support](SUPPORT.md)
+
+</div>
 
 ## Features
 
-### Core System
-- **37 dungeons** — Classic, TBC, and WotLK 5-man instances
-- **9 creature themes** — Beast Hunt, Dragon's Lair, Demonic Invasion, Elemental Chaos, Giant's Keep, Undead Rising, Humanoid Stronghold, Mechanical Mayhem, Random Chaos
-- **6 difficulty tiers** — Novice through Grandmaster with tuned HP/damage/reward multipliers
-- **Level scaling** — Scale creatures to your party's level or use the tier's natural range
-- **Any dungeon, any level** — A level 80 can run Deadmines scaled to 80, or at its original difficulty
-- **Real dungeon bosses** — Final bosses are pulled from a global pool of all dungeon bosses across Classic, TBC, and WotLK instances, matched to the session's theme.
-- **Party support** — Solo or groups up to 5
-- **Group Loot support** — Items dropped by enemies support the Group Loot game mechanic where party members roll Need or Greed on qualifying items
-- **Per-player difficulty** — HP and damage scale with party size; solo players get a reduction
-- **Auto-resurrect** — Dead players revive at the entrance when combat ends
-- **Environmental damage scaling** — Native dungeon hazards are scaled down for level-mismatched parties, hard-capped at 3% max HP per tick
-- **Cooldown system** — Configurable per-character cooldown between runs
-- **Persistent stats** — Tracks runs, kills, deaths, fastest clear times per character
-- **Statistics & Leaderboards** — Separate tracking for normal runs and roguelike mode. Normal stats track win rate, kills, deaths, K/D ratio, and fastest clear. Roguelike stats track highest tier, most floors, total floors cleared, and longest run. Leaderboards include Normal Fastest Clears, Roguelike Highest Tier, and Roguelike Most Floors — with your own entries highlighted
-- **GM commands** — `.dm reload`, `.dm status`, `.dm list`, `.dm end`, `.dm clearcooldown`
+- Independent Party, Raid 10 and Raid 25 Random Expeditions.
+- Normal/Heroic/Mythic gates, generated content, bounded rewards and durable access.
 
-### Roguelike Mode
-- **Infinite progression** — Clear a dungeon, get teleported to the next one, repeat until you wipe
-- **Escalating difficulty** — Enemy HP and damage scale per tier (linear, then exponential)
-- **Stacking stat buff** — +10% all stats per dungeon cleared (Blessing of Kings aura, reapplied on death)
-- **Mythic+ style affixes** — Fortified, Tyrannical, Raging, Bolstering, Savage; layered at configurable tier thresholds
-- **Random dungeon rotation** — Each floor picks a new dungeon appropriate for your level band
-- **Tier-scaled rewards** — Better loot at higher tiers, with increasing epic drop chance
-- **Dungeon Provisioner** — Sell items, repair gear and buy ammo/reagents at the start of each floor
+## Quick start
 
+Use the paired source set from **mortoize/wotlk-deployment**. Review the current guide and configuration before enabling the component.
 
----
+[RANDOM_EXPEDITIONS.md](docs/RANDOM_EXPEDITIONS.md) · [README.md](docs/expeditions/README.md)
 
-## Installation
+The supported complete build targets Linux/amd64 and original WoW 3.3.5a. Module availability in the binary
+and runtime enablement are separate; review each component's configuration and migration guide.
 
-1. **Clone into modules:**
-   ```bash
-   cd azerothcore-wotlk/modules
-   git clone https://github.com/your-username/mod-dungeon-master.git
-   ```
+## Maintenance and validation
 
-2. **Re-run CMake and rebuild** the server.
+Independently maintained by **Mortoize**. [Maintenance policy](MAINTENANCE.md) defines own-base integration,
+upstream tracking and the complete Deployment verification gate. Upstream PRs are forbidden.
+Release status and acceptance limits are recorded with each version. The release badge reports GitHub metadata,
+not an unexecuted CI or game-client test. [Contributing](CONTRIBUTING.md) explains the checks.
 
-3. **Run the world database SQL:**
-   ```sql
-   SOURCE data/sql/db-world/base/dm_setup.sql
-   ```
+<details>
+<summary>For developers</summary>
 
-4. **Run the characters database SQL:**
-   ```sql
-   SOURCE data/sql/db-characters/base/dm_characters_setup.sql
-   ```
+Native sources and existing tests remain in their component directories. Shared policy/artwork checks run with
+`python3 scripts/check_repository.py`. Full companion compilation and Docker validation run through WotLK Deployment.
+See [documentation](docs/README.md), [changelog](CHANGELOG.md) and [visual identity](docs/branding/README.md).
 
-5. **Copy the config:**
-   ```bash
-   cp modules/mod-dungeon-master/conf/mod_dungeon_master.conf.dist etc/mod_dungeon_master.conf
-   ```
+</details>
 
-6. **Restart the server.** The Dungeon Master NPC spawns automatically in all major cities.
+## Credits and support
 
----
-
-## NPC Spawn Locations
-
-The Dungeon Master NPC (entry `500000`) spawns in every major city. You can also spawn one manually with `.npc add 500000`.
-
-### Alliance
-
-| City | Location | Map | Coordinates |
-|------|----------|-----|-------------|
-| Stormwind | Trade District, near fountain | 0 | -8842.0, 626.0, 94.3 |
-| Ironforge | The Commons, near central forge | 0 | -4918.0, -957.0, 501.5 |
-| Darnassus | Tradesman's Terrace | 1 | 9869.0, 2494.0, 1316.2 |
-| Exodar | The Crystal Hall | 530 | -3862.7, -11645.8, -137.6 |
-
-### Horde
-
-| City | Location | Map | Coordinates |
-|------|----------|-----|-------------|
-| Orgrimmar | Valley of Strength, near bank | 1 | 1676.0, -4316.0, 61.8 |
-| Thunder Bluff | High Rise, central platform | 1 | -1277.6, 73.0, 128.8 |
-| Undercity | Trade Quarter | 0 | 1637.2, 240.1, -43.1 |
-| Silvermoon | Walk of Elders | 530 | 9738.0, -7454.0, 13.6 |
-
-### Neutral
-
-| City | Location | Map | Coordinates |
-|------|----------|-----|-------------|
-| Shattrath | Terrace of Light | 530 | -1850.0, 5436.0, -12.1 |
-| Dalaran | Runeweaver Square | 571 | 5807.0, 506.2, 657.6 |
-| Booty Bay | Docks / Inn level | 0 | -14406.0, 420.0, 23.7 |
-
----
-
-## How It Works
-
-### Standard Mode
-
-1. Talk to the Dungeon Master NPC
-2. Choose **difficulty tier** (Novice → Grandmaster)
-3. Choose **scaling mode**:
-   - **Scale to Party** — creatures match your group's average level
-   - **Use Dungeon Difficulty** — creatures stay at the tier's natural level range
-4. Choose **creature theme** (Undead, Demons, Beasts, etc.)
-5. Choose **dungeon**
-6. Confirm → teleport in → kill everything → collect rewards → teleport out
-
-### Roguelike Mode
-
-1. Talk to the NPC → select **Roguelike Challenge**
-2. Choose difficulty, scaling, and theme (or random theme each floor)
-3. Clear floor 1 → earn +10% all stats buff → auto-transition to floor 2
-4. Enemies get harder each tier; affixes kick in at tier 3+
-5. Keep going until you wipe — highest tier reached, floors cleared, and kills are saved to the roguelike leaderboard (separate from normal runs)
-
-### Level Scaling
-
-Creatures are force-scaled to the session's target level regardless of their original template. A level 80 Icecrown ghoul becomes a proper level 14 mob with correct HP, damage, armor, and nameplate display.
-
-- **Effective Level** = party average (Scale to Party) or tier midpoint (Use Dungeon Difficulty)
-- **Level Band** = EffectiveLevel ± `LevelBand` (default ±3), clamped to the tier's range
-- Stats are recalculated from `creature_classlevelstats` for the target level
-
----
-
-## Configuration
-
-All settings live in `mod_dungeon_master.conf`. Key options:
-
-### Scaling
-
-| Setting | Default | Description |
-|---------|---------|-------------|
-| `Scaling.LevelBand` | 3 | Creature level window: ±N levels from party |
-| `Scaling.SoloMultiplier` | 0.5 | HP/damage reduction for solo players |
-| `Scaling.PerPlayerHealth` | 0.25 | HP added per extra party member (25%) |
-| `Scaling.BossHealthMult` | 8.0 | Boss HP multiplier (on top of party scaling) |
-| `Scaling.BossDamageMult` | 1.5 | Boss damage multiplier (party scaling only, not stacked with tier) |
-| `Scaling.EliteHealthMult` | 2.0 | Elite trash HP multiplier |
-
-### Dungeon
-
-| Setting | Default | Description |
-|---------|---------|-------------|
-| `Dungeon.BossCount` | 1 | Number of bosses per run |
-| `Dungeon.EliteChance` | 20 | % chance a trash mob spawns as elite |
-| `Dungeon.AggroRadius` | 15.0 | Detection range in yards |
-| `Dungeon.Whitelist` | (empty) | Comma-separated map IDs to allow (empty = all) |
-| `Dungeon.Blacklist` | (empty) | Comma-separated map IDs to exclude |
-
-### Roguelike
-
-| Setting | Default | Description |
-|---------|---------|-------------|
-| `Roguelike.Enable` | 1 | Master switch for Roguelike Mode |
-| `Roguelike.TransitionDelay` | 30 | Seconds between floors |
-| `Roguelike.HpScalingPerTier` | 0.10 | +10% enemy HP per tier |
-| `Roguelike.DmgScalingPerTier` | 0.08 | +8% enemy damage per tier |
-| `Roguelike.ExponentialThreshold` | 5 | Tier where scaling goes exponential |
-| `Roguelike.ExponentialFactor` | 1.15 | Exponential growth factor |
-| `Roguelike.AffixStartTier` | 3 | First tier with an affix |
-| `Roguelike.SecondAffixTier` | 7 | Second simultaneous affix |
-| `Roguelike.ThirdAffixTier` | 10 | Third simultaneous affix |
-
-### Rewards
-
-| Setting | Default | Description |
-|---------|---------|-------------|
-| `Rewards.BaseGold` | 50000 | Completion gold reward (copper) |
-| `Rewards.XPMultiplier` | 1.0 | Kill XP multiplier |
-| `Rewards.ItemChance` | 80 | % chance of item reward on completion |
-| `Rewards.RareChance` | 40 | % chance reward is rare quality |
-| `Rewards.EpicChance` | 15 | % chance reward is epic quality |
-
-See `mod_dungeon_master.conf.dist` for the full list with descriptions.
-
----
-
-## Roguelike Affixes
-
-Affixes are Mythic+ style modifiers applied at higher tiers:
-
-| Affix | Effect |
-|-------|--------|
-| **Fortified** | Trash mobs: +30% HP, +15% damage |
-| **Tyrannical** | Bosses: +40% HP, +20% damage |
-| **Raging** | All enemies: +25% damage |
-| **Bolstering** | All enemies: +20% HP |
-| **Savage** | Double elite spawn chance |
-
-Affixes stack — at tier 10+ you might face Fortified + Tyrannical + Raging simultaneously.
-
----
-
-## GM Commands
-
-| Command | Access | Description |
-|---------|--------|-------------|
-| `.dm status` | GM | Show module status and active session count |
-| `.dm list` | GM | List all active sessions with details |
-| `.dm end [id]` | Admin | Force-end a session (defaults to your own) |
-| `.dm clearcooldown` | GM | Clear cooldown for target's whole group |
-| `.dm reload` | Admin | Hot-reload configuration |
-
----
-
-## Technical Notes
-
-- **AzerothCore compatibility** — Built against the official [AzerothCore](https://github.com/azerothcore/azerothcore-wotlk) repository. No core modifications required.
-- **Thread safety** — Session maps and cooldowns are mutex-guarded for multi-player safety.
-- **Async teleport handling** — 30-second grace period after teleports to prevent false "abandoned" detection.
-- **InstanceScript neutralization** — All boss encounters are marked DONE on populate to prevent native scripts from interfering.
-- **Debuff purging** — Lingering debuffs from despawned creatures are removed before each floor.
-- **Custom creature AI** — Trash creatures use `DungeonMasterCreatureAI` which patrols a 5 yd radius around spawn points, actively scans for players within aggro range (with a 1-second fallback timer for grid edge cases), and hooks `JustDied` for proper loot timing. Bosses retain their native ScriptName AI with all original spells and combat mechanics intact.
-- **Boss spell damage scaling** — Boss abilities have hard-coded damage values designed for their original level range. The unit script intercepts all incoming damage from session bosses (spells, periodic ticks, and melee) and scales it using `creature_classlevelstats` base damage ratios between the boss's template level and the session's effective level. This ensures a level-70 boss spell deals proportionally correct damage to a level-25 party.
-- **Multi-phase boss detection** — When a boss dies, the system waits 5 seconds and scans for new elite/boss creatures near the death location. If a phase-2 creature is detected, it is automatically promoted to boss status and the original death does not count as a kill.
-- **Group Loot support** — Creature loot triggers the group's Need/Greed roll system for items above the group's loot quality threshold.
-- **Boss damage scaling** — Boss damage uses only party-size scaling (not stacked with the difficulty tier's DamageMultiplier) to prevent excessive damage when combined with level scaling.
-- **Standard AzerothCore** — All queries use standard AzerothCore column names. No fork-specific dependencies.
-
----
-
-## File Structure
-
-```
-mod-dungeon-master/
-├── CMakeLists.txt
-├── conf/
-│   └── mod_dungeon_master.conf.dist
-├── data/sql/
-│   ├── db-world/base/dm_setup.sql
-│   └── db-characters/base/dm_characters_setup.sql
-└── src/
-    ├── DMConfig.cpp / .h          # Config loader
-    ├── DMTypes.h                   # Shared data structures
-    ├── DungeonMasterMgr.cpp / .h   # Core session manager
-    ├── RoguelikeMgr.cpp / .h       # Roguelike run manager
-    ├── RoguelikeTypes.h            # Roguelike data structures
-    ├── DungeonMaster_loader.cpp    # Module entry point
-    └── scripts/
-        ├── npc_dungeon_master.cpp  # NPC gossip menus
-        ├── dm_allmap_script.cpp    # Map entry trigger
-        ├── dm_command_script.cpp   # GM commands
-        ├── dm_player_script.cpp    # Player death handling
-        ├── dm_unit_script.cpp      # Environmental damage scaling
-        └── dm_world_script.cpp     # Server lifecycle hooks
-```
-
----
-
-## Credits
-
-- **[AzerothCore](https://github.com/azerothcore/azerothcore-wotlk)** — Open-source WoW 3.3.5a server emulator
-
-## Tips
-
-https://ko-fi.com/trauntrow
-
-## License
-
-AGPL 3.0 — see [LICENSE](LICENSE).
-
-## Random Expeditions research and roadmap
-
-The [complete research and next-iteration roadmap](docs/expeditions/README.md) records the planned dungeon/raid,
-phased boss AI, environment, interface and reward changes. Proposed features are marked as design work; this
-documentation update does not implement them.
-
-
-## Generated combat update
-
-See [combat, pursuit and level-relative equipment](docs/COMBAT_SCALING.md) for the30-yard acquisition,
-reachable-instance pursuit, shared level/gear scaling, configurable low-level Heroic/Mythic gates and deployment
-configuration notes. Formula version3 requires the companion Playerbot core read-only loot inspection and socket veto
-APIs; no PR or automatic production deployment is part of this source change.
-
-### Generated combat and Deadmines utilities
-
-Generated enemies reject vehicles, static weapons, mines, bombs and quest utility robots even when their
-native template has no vehicle ID. Legitimate ground combat machines remain available. All spawn sources
-and final actor preparation share this check.
-
-Boss levels use the highest enrolled participant (playerbots included), with defaults of +3 Normal,
-+4 Heroic and +5 Mythic. Configure `DungeonMaster.Scaling.BossLevelOffset.Normal`, `.Heroic` and `.Mythic`
-(range 0–5). The deprecated unsuffixed key supplies a common fallback when present; explicit tier keys win.
-The player/gear/loot reference stays within 1–80. Boss 84/85 stats continue the validated level 80–83 Wrath
-curve geometrically instead of reading placeholder HP/armor rows. These actual levels also affect hit tables.
-
-Default damage difficulty factors are 1/2/3 (Normal/Heroic/Mythic); the durability gear factor caps at 3.
-Solo and per-hit protection settings remain separate. Existing configuration overrides still apply.
-
-In generated Deadmines, the powder chest supplies one powder to a participant without one until the cannon
-is fired. It remains available for a lost item's replacement. The cannon requires its preceding guardian;
-a successful direct click spends one powder, while item 5397/spell 6250 lets the core spend its cast item.
-After the native 500 ms animation delay, the Iron Clad Door stays in its breached alternative state.
-Repeated casts are rejected before consuming an item. Every new run starts with its own utility state.
-Native Deadmines keeps its original SmartAI behavior. Deploy the companion core `spell_script_names`
-binding for `spell_dm_fire_cannon` together with this module.
-
-`.dm inspect <run>` includes actual boss level, armor, attack period and pursuit diagnostics.
-With `DungeonMaster.Debug = 1`, final damage is sampled at most once per actor every 5 seconds, showing
-both the generated weapon budget and damage after armor/resists and before/after the safety cap.
+Derived from [trauntrow/mod-dungeon-master](https://github.com/trauntrow/mod-dungeon-master); its authors and earlier project lineage retain their credits. See [credits](CREDITS.md) and the original licence files in this repository.
+Report reproducible problems through [own Issues](https://github.com/mortoize/mod-dungeon-master/issues); follow [security reporting](SECURITY.md) for sensitive data.
+[Buy Me a Coffee](https://buymeacoffee.com/mortoize) supports development; donations are optional.

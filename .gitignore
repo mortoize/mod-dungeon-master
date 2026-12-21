@@ -34,3 +34,8 @@
 # Github
 .github/CODEOWNERS
 .github/FUNDING
+
+# Local maintenance evidence and Python caches
+local/
+__pycache__/
+*.pyc
