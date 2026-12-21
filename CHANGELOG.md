@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Rebuild gear source/reference catalogs from complete spawn alternatives while preserving map, event, difficulty and loot filters.
+- Reject stale source assessments; preserve historical expedition gear high-water baselines.
+- Add native vendor-source catalog regressions for replacement, group precedence and filtering.
+
 ## 2026.12.21-Mortoize-RC2 — 2026-12-21
 
 - Standardize the established Mortoize identity, current product overview and separate version history.

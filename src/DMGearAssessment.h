@@ -20,6 +20,8 @@
 
 #include "DMGearPolicy.h"
 
+#include <vector>
+
 class Item;
 class Player;
 struct ItemTemplate;
@@ -28,7 +30,11 @@ namespace DungeonMaster::Gear
 {
 // World-thread entry points. The startup cache owns only IDs/value DTOs, never player/item pointers.
 void LoadGearReferenceCatalog();
+void RefreshGearReferenceCatalog();
+bool IsGearReferenceCatalogCurrent();
 void ResetGearReferenceCache();
+// Copies of source minimums for the native builder regression fixture. Empty while stale.
+std::vector<uint8_t> GetGearSourceLevelsForTest(uint32_t itemEntry);
 Assessment AssessPlayerGear(Player* player, Role requested = Role::Automatic);
 Assessment AssessPlayerGearWithReplacement(Player* player, uint8_t slot, Item const* replacement,
     Role requested = Role::Automatic);

@@ -28,7 +28,7 @@ public:
         if (_started)
             FeatureAccessMgr::Instance().SetEnabled(Access::Permission, sDMConfig->IsEnabled());
 
-        if (reload && _started)
+        if (reload && _started && sDMConfig->IsEnabled())
             Gear::LoadGearReferenceCatalog();
     }
 
@@ -69,6 +69,9 @@ public:
 
     void OnUpdate(uint32 diff) override
     {
+        if (sDMConfig->IsEnabled())
+            Gear::RefreshGearReferenceCatalog();
+
         Access::Update();
         UpdateRewardService(diff);
         if (sDMConfig->IsEnabled() || sDungeonMasterMgr->GetActiveSessionCount() > 0

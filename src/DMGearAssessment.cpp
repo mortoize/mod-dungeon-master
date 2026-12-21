@@ -27,6 +27,7 @@
 #include "QuestDef.h"
 #include "SpellInfo.h"
 #include "SpellMgr.h"
+#include "Timer.h"
 #include "Trainer.h"
 #include "World.h"
 
@@ -51,20 +52,21 @@ struct Source
 };
 
 // Derived solely from loaded native stores. Reference item IDs, not templates or player pointers, survive calls.
-std::unordered_map<uint32, std::vector<Source>> Sources;
+using SourceCatalog = std::unordered_map<uint32, std::vector<Source>>;
+SourceCatalog Sources;
 using ReferenceKey = std::array<uint64_t, 9>;
 std::map<ReferenceKey, std::array<ReferencePoint, SlotCount>> References;
 bool CatalogLoaded = false;
+uint64 CatalogRevision = 0;
 std::array<uint32, 32> WeaponSkills = {};
 std::array<uint32, 32> ArmorSkills = {};
-std::unordered_map<uint32, uint32> MapMinimums;
 
-void AddSource(uint32 entry, uint32 level, uint32 classes = 0, uint32 races = 0)
+void AddSource(SourceCatalog& sourceCatalog, uint32 entry, uint32 level, uint32 classes = 0, uint32 races = 0)
 {
     if (!entry || level > 80 || !sObjectMgr->GetItemTemplate(entry))
         return;
 
-    auto& sources = Sources[entry];
+    auto& sources = sourceCatalog[entry];
     for (auto& source : sources)
         if (source.Classes == classes && source.Races == races)
         {
@@ -75,8 +77,8 @@ void AddSource(uint32 entry, uint32 level, uint32 classes = 0, uint32 races = 0)
     sources.push_back({uint8(std::max(level, 1u)), classes, races});
 }
 
-void ReadLoot(LootStore const& store, uint32 lootId, uint32 minimumLevel, std::set<uint64>& path,
-    uint8 depth = 0)
+void ReadLoot(SourceCatalog& sourceCatalog, LootStore const& store, uint32 lootId, uint32 minimumLevel,
+              std::set<uint64>& path, uint8 depth = 0)
 {
     auto const* loot = store.GetLootFor(lootId);
     uint64 const key = uint64(&store == &LootTemplates_Reference ? 1
@@ -111,8 +113,8 @@ void ReadLoot(LootStore const& store, uint32 lootId, uint32 minimumLevel, std::s
                 continue;
 
             int64 const reference = item.reference;
-            ReadLoot(LootTemplates_Reference, uint32(reference < 0 ? -reference : reference), minimumLevel,
-                path, uint8(depth + 1));
+            ReadLoot(sourceCatalog, LootTemplates_Reference, uint32(reference < 0 ? -reference : reference),
+                     minimumLevel, path, uint8(depth + 1));
         }
         else
         {
@@ -124,7 +126,7 @@ void ReadLoot(LootStore const& store, uint32 lootId, uint32 minimumLevel, std::s
                 && itemTemplate->Quality < rates.size() && sWorld->getRate(rates[itemTemplate->Quality]) <= 0)
                 continue;
 
-            AddSource(item.itemid, minimumLevel);
+            AddSource(sourceCatalog, item.itemid, minimumLevel);
         }
     }
     path.erase(key);
@@ -136,10 +138,10 @@ bool PrecedingMap(uint32 mapId)
     return map && !map->IsRaid() && !map->IsBattlegroundOrArena() && map->Expansion() <= 2;
 }
 
-uint32 MapMinimum(uint32 mapId)
+uint32 MapMinimum(std::unordered_map<uint32, uint32> const& mapMinimums, uint32 mapId)
 {
-    auto const found = MapMinimums.find(mapId);
-    return found == MapMinimums.end() ? 1 : found->second;
+    auto const found = mapMinimums.find(mapId);
+    return found == mapMinimums.end() ? 1 : found->second;
 }
 
 uint32 QuestMinimum(Quest const* quest, uint8 depth = 0)
@@ -160,7 +162,7 @@ uint32 QuestMinimum(Quest const* quest, uint8 depth = 0)
     return minimum;
 }
 
-void AddQuest(uint32 questId, uint32 starterLevel)
+void AddQuest(SourceCatalog& sourceCatalog, uint32 questId, uint32 starterLevel)
 {
     auto const* quest = sObjectMgr->GetQuestTemplate(questId);
     uint32 const minimum = std::max(QuestMinimum(quest), starterLevel);
@@ -168,13 +170,13 @@ void AddQuest(uint32 questId, uint32 starterLevel)
         return;
 
     for (uint32 entry : quest->RewardItemId)
-        AddSource(entry, minimum, quest->GetRequiredClasses(), quest->GetAllowableRaces());
+        AddSource(sourceCatalog, entry, minimum, quest->GetRequiredClasses(), quest->GetAllowableRaces());
 
     for (uint32 entry : quest->RewardChoiceItemId)
-        AddSource(entry, minimum, quest->GetRequiredClasses(), quest->GetAllowableRaces());
+        AddSource(sourceCatalog, entry, minimum, quest->GetRequiredClasses(), quest->GetAllowableRaces());
 }
 
-void ReadCraftSpell(uint32 spellId, std::set<uint32>& path, uint8 depth = 0)
+void ReadCraftSpell(SourceCatalog& sourceCatalog, uint32 spellId, std::set<uint32>& path, uint8 depth = 0)
 {
     auto const* spell = sSpellMgr->GetSpellInfo(spellId);
     if (!spell || depth >= 4 || !path.insert(spellId).second)
@@ -185,10 +187,10 @@ void ReadCraftSpell(uint32 spellId, std::set<uint32>& path, uint8 depth = 0)
         if ((effect.Effect == SPELL_EFFECT_CREATE_ITEM || effect.Effect == SPELL_EFFECT_CREATE_ITEM_2)
             && effect.ItemType > 0)
             if (auto const* item = sObjectMgr->GetItemTemplate(effect.ItemType))
-                AddSource(item->ItemId, std::max(item->RequiredLevel, 1u));
+                AddSource(sourceCatalog, item->ItemId, std::max(item->RequiredLevel, 1u));
 
         if (effect.Effect == SPELL_EFFECT_LEARN_SPELL && effect.TriggerSpell)
-            ReadCraftSpell(effect.TriggerSpell, path, uint8(depth + 1));
+            ReadCraftSpell(sourceCatalog, effect.TriggerSpell, path, uint8(depth + 1));
     }
     path.erase(spellId);
 }
@@ -723,9 +725,9 @@ Assessment AssessEquipment(Player* player, Role requested, bool replacing, uint8
     Item const* replacement)
 {
     Assessment failure;
-    if (!player || !CatalogLoaded || !ValidClass(player->getClass()) || !player->getRace()
-        || player->getRace() > 32 || !player->GetLevel()
-        || player->GetLevel() > 80 || (replacing && replacementSlot >= SlotCount))
+    if (!player || !IsGearReferenceCatalogCurrent() || !ValidClass(player->getClass()) || !player->getRace() ||
+        player->getRace() > 32 || !player->GetLevel() || player->GetLevel() > 80 ||
+        (replacing && replacementSlot >= SlotCount))
     {
         failure.Failure = "The character or gear reference catalog is unavailable.";
         return failure;
@@ -834,15 +836,37 @@ void ResetGearReferenceCache()
         }
 }
 
+bool IsGearReferenceCatalogCurrent()
+{
+    return CatalogLoaded && CatalogRevision == sObjectMgr->GetSpawnDataRevision();
+}
+
+std::vector<uint8_t> GetGearSourceLevelsForTest(uint32_t itemEntry)
+{
+    std::vector<uint8_t> result;
+    if (!IsGearReferenceCatalogCurrent())
+        return result;
+    if (auto found = Sources.find(itemEntry); found != Sources.end())
+        for (auto const& source : found->second)
+            result.push_back(source.Level);
+    return result;
+}
+
+void RefreshGearReferenceCatalog()
+{
+    if (CatalogRevision != sObjectMgr->GetSpawnDataRevision())
+        LoadGearReferenceCatalog();
+}
+
 void LoadGearReferenceCatalog()
 {
-    CatalogLoaded = false;
-    Sources.clear();
-    ResetGearReferenceCache();
-    MapMinimums.clear();
+    uint32 const started = getMSTime();
+    uint64 const revision = sObjectMgr->GetSpawnDataRevision();
+    SourceCatalog sourceCatalog;
+    std::unordered_map<uint32, uint32> mapMinimums;
     for (uint32 i = 0; i < sLFGDungeonStore.GetNumRows(); ++i)
         if (auto const* dungeon = sLFGDungeonStore.LookupEntry(i); dungeon && !dungeon->Difficulty)
-            MapMinimums[dungeon->MapID] = std::max(MapMinimums[dungeon->MapID], dungeon->MinLevel);
+            mapMinimums[dungeon->MapID] = std::max(mapMinimums[dungeon->MapID], dungeon->MinLevel);
     std::map<uint32, uint32> creatureMinimums;
     std::map<uint32, uint32> objectMinimums;
     std::set<ObjectGuid::LowType> eventCreatures;
@@ -858,12 +882,12 @@ void LoadGearReferenceCatalog()
         if (!PrecedingMap(data.mapid) || !(data.spawnMask & 1) || eventCreatures.contains(spawnId))
             continue;
 
-        for (uint32 entry : {data.id, data.id2, data.id3})
+        for (uint32 entry : sObjectMgr->GetSpawnEntryCandidates(SPAWN_TYPE_CREATURE, spawnId))
         {
             if (!entry)
                 continue;
 
-            uint32 const minimum = MapMinimum(data.mapid);
+            uint32 const minimum = MapMinimum(mapMinimums, data.mapid);
             auto [found, inserted] = creatureMinimums.emplace(entry, minimum);
             if (!inserted)
                 found->second = std::min(found->second, minimum);
@@ -874,10 +898,13 @@ void LoadGearReferenceCatalog()
         if (!PrecedingMap(data.mapid) || !(data.spawnMask & 1) || eventObjects.contains(spawnId))
             continue;
 
-        uint32 const minimum = MapMinimum(data.mapid);
-        auto [found, inserted] = objectMinimums.emplace(data.id, minimum);
-        if (!inserted)
-            found->second = std::min(found->second, minimum);
+        for (uint32 entry : sObjectMgr->GetSpawnEntryCandidates(SPAWN_TYPE_GAMEOBJECT, spawnId))
+        {
+            uint32 const minimum = MapMinimum(mapMinimums, data.mapid);
+            auto [found, inserted] = objectMinimums.emplace(entry, minimum);
+            if (!inserted)
+                found->second = std::min(found->second, minimum);
+        }
     }
     for (auto const& [entry, minimum] : creatureMinimums)
     {
@@ -886,23 +913,23 @@ void LoadGearReferenceCatalog()
             continue;
 
         std::set<uint64> path;
-        ReadLoot(LootTemplates_Creature, creature->lootid,
-            std::max(minimum, uint32(creature->minlevel > 5 ? creature->minlevel - 5 : 1)), path);
+        ReadLoot(sourceCatalog, LootTemplates_Creature, creature->lootid,
+                 std::max(minimum, uint32(creature->minlevel > 5 ? creature->minlevel - 5 : 1)), path);
         auto quests = sObjectMgr->GetCreatureQuestRelationBounds(entry);
         for (auto it = quests.first; it != quests.second; ++it)
-            AddQuest(it->second, minimum);
+            AddQuest(sourceCatalog, it->second, minimum);
 
         if (auto const* vendor = sObjectMgr->GetNpcVendorItemList(entry))
             for (auto const* sold : vendor->m_items)
                 if (sold && !sold->ExtendedCost)
                     if (auto const* item = sObjectMgr->GetItemTemplate(sold->item))
-                        AddSource(item->ItemId, std::max(item->RequiredLevel, minimum));
+                        AddSource(sourceCatalog, item->ItemId, std::max(item->RequiredLevel, minimum));
 
         if (auto const* trainer = sObjectMgr->GetTrainer(entry))
             for (auto const& spell : trainer->GetSpells())
             {
                 std::set<uint32> spells;
-                ReadCraftSpell(spell.SpellId, spells);
+                ReadCraftSpell(sourceCatalog, spell.SpellId, spells);
             }
     }
     for (auto const& [entry, minimum] : objectMinimums)
@@ -914,11 +941,11 @@ void LoadGearReferenceCatalog()
         if (object->type == GAMEOBJECT_TYPE_CHEST)
         {
             std::set<uint64> path;
-            ReadLoot(LootTemplates_Gameobject, object->chest.lootId, minimum, path);
+            ReadLoot(sourceCatalog, LootTemplates_Gameobject, object->chest.lootId, minimum, path);
         }
         auto quests = sObjectMgr->GetGOQuestRelationBounds(entry);
         for (auto it = quests.first; it != quests.second; ++it)
-            AddQuest(it->second, minimum);
+            AddQuest(sourceCatalog, it->second, minimum);
     }
     // Native encounter credits include summoned bosses with no creature spawn row.
     for (uint32 i = 0; i < sDungeonEncounterStore.GetNumRows(); ++i)
@@ -931,14 +958,15 @@ void LoadGearReferenceCatalog()
                         if (auto const* creature = sObjectMgr->GetCreatureTemplate(credit->creditEntry))
                         {
                             std::set<uint64> path;
-                            ReadLoot(LootTemplates_Creature, creature->lootid,
-                                std::max(MapMinimum(encounter->mapId),
-                                    uint32(creature->minlevel > 5 ? creature->minlevel - 5 : 1)), path);
+                            ReadLoot(sourceCatalog, LootTemplates_Creature, creature->lootid,
+                                     std::max(MapMinimum(mapMinimums, encounter->mapId),
+                                              uint32(creature->minlevel > 5 ? creature->minlevel - 5 : 1)),
+                                     path);
                         }
 
     // A craft recipe itself needs a concrete spawned loot/vendor/quest source first.
     std::vector<uint32> recipes;
-    for (auto const& [entry, sources] : Sources)
+    for (auto const& [entry, sources] : sourceCatalog)
         if (auto const* item = sObjectMgr->GetItemTemplate(entry); item && item->Class == ITEM_CLASS_RECIPE)
             recipes.push_back(entry);
 
@@ -948,11 +976,18 @@ void LoadGearReferenceCatalog()
             if (spell.SpellId > 0)
             {
                 std::set<uint32> spells;
-                ReadCraftSpell(uint32(spell.SpellId), spells);
+                ReadCraftSpell(sourceCatalog, uint32(spell.SpellId), spells);
             }
 
+    if (revision != sObjectMgr->GetSpawnDataRevision())
+        return;
+
+    Sources.swap(sourceCatalog);
+    ResetGearReferenceCache();
+    CatalogRevision = revision;
     CatalogLoaded = !Sources.empty();
-    LOG_INFO("module", "DungeonMaster: source-backed gear reference catalog loaded ({} item IDs).", Sources.size());
+    LOG_INFO("module", "DungeonMaster: source-backed gear reference catalog loaded ({} item IDs) in {} ms.",
+             Sources.size(), GetMSTimeDiffToNow(started));
 }
 
 Assessment AssessPlayerGear(Player* player, Role requested)
